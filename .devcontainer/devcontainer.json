@@ -1,0 +1,17 @@
+{
+  "name": "Graupel Devcontainer",
+  "build": {
+    "dockerfile": "../Containerfile",
+    "target": "dev",
+    "context": ".."
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "vadimcn.vscode-lldb"
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+# Graupel — DIS-to-CZML bridge
+#
+# Runs the published Graupel image. Local source builds use the
+# compose.build.yaml overlay via `make compose-build-up`.
+#
+# For source-mounted development, use the dev overlay (compose.dev.yaml).
+
+services:
+  graupel:
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/graupel:latest
+    container_name: graupel
+    network_mode: host
+    command: --config /config/${GRAUPEL_CONFIG_FILE:-graupel.toml}
+    environment:
+      RUST_LOG: ${GRAUPEL_LOG_LEVEL:-info}
+      GRAUPEL_HEALTH_PORT: ${GRAUPEL_HEALTH_PORT:-21401}
+    restart: unless-stopped

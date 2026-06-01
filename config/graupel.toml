@@ -1,0 +1,34 @@
+[dis]
+multicast_addr = "239.1.2.3"
+port = 21100
+exercise_id = 1
+multicast_iface = "127.0.0.1"
+
+[websocket]
+address = "0.0.0.0"
+port = 21400
+
+[la-cal]
+ws_url = "ws://127.0.0.1:21402"
+service_id = "graupel"
+subscriptions = [
+    { sid = "s1", message_name = "PositionReport", topic = "mission.position-report" },
+    { sid = "s2", message_name = "PositionReportDetailed", topic = "mission.position-report-detailed" },
+    { sid = "s3", message_name = "NavigationReport", topic = "mission.navigation-report" },
+    { sid = "s4", message_name = "SystemStatus", topic = "mission.system-status" },
+    { sid = "s5", message_name = "SubsystemStatus", topic = "mission.subsystem-status" },
+    { sid = "s6", message_name = "OperatorNotification", topic = "mission.operator-notification" },
+    { sid = "s7", message_name = "ESM_Activity", topic = "mission.esm-activity" },
+    { sid = "s8", message_name = "SignalReport", topic = "mission.signal-report" },
+    { sid = "s9", message_name = "PO_Activity", topic = "mission.po-activity" },
+    { sid = "s10", message_name = "ObservationMeasurementReport", topic = "mission.observation-measurement-report" },
+    { sid = "s11", message_name = "ServiceStatus", topic = "mission.service-status" }
+]
+
+[health]
+enabled = true
+address = "0.0.0.0"
+port = 21401
+
+[registry]
+reap_timeout_secs = 30

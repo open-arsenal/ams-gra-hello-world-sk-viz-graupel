@@ -1,0 +1,30 @@
+# Dev overlay — uses builder image for local rebuild capability.
+#
+# Usage:
+#   podman-compose -f compose.yaml -f compose.dev.yaml up
+#   podman-compose -f compose.yaml -f compose.dev.yaml up --build
+
+services:
+  graupel:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: builder
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/graupel/builder:latest
+    volumes:
+      - .:/workspace:Z
+      - ${GRAUPEL_CONFIG_DIR:-./config}:/config:ro,Z
+      - graupel-cargo-registry:/usr/local/cargo/registry
+      - graupel-cargo-git:/usr/local/cargo/git
+      - graupel-target:/workspace/target
+    working_dir: /workspace
+    command: cargo run -- --config /config/${GRAUPEL_CONFIG_FILE:-graupel.toml}
+    environment:
+      RUST_LOG: info
+#      RUST_LOG: ${GRAUPEL_LOG_LEVEL:-debug}
+      GRAUPEL_HEALTH_PORT: ${GRAUPEL_HEALTH_PORT:-21401}
+
+volumes:
+  graupel-cargo-registry:
+  graupel-cargo-git:
+  graupel-target:

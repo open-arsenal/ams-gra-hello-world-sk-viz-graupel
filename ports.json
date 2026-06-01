@@ -1,0 +1,26 @@
+[
+  {
+    "variable": "GRAUPEL_DIS_PORT",
+    "default": 21100,
+    "protocol": "udp",
+    "description": "DIS EntityState ingest"
+  },
+  {
+    "variable": "GRAUPEL_WS_PORT",
+    "default": 21400,
+    "protocol": "websocket",
+    "description": "CZML output to visualization clients"
+  },
+  {
+    "variable": "GRAUPEL_DIS_MULTICAST_IP",
+    "default": "239.1.2.3",
+    "protocol": "udp",
+    "description": "DIS EntityState ingest multicast group"
+  },
+  {
+    "variable": "GRAUPEL_HEALTH_PORT",
+    "default": 21401,
+    "protocol": "http",
+    "description": "Health/readiness endpoint"
+  }
+]

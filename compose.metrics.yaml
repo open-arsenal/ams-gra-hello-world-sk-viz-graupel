@@ -1,0 +1,27 @@
+# Metrics overlay — adds Prometheus and Grafana for local monitoring.
+#
+# Usage:
+#   podman-compose -f compose.yaml -f compose.dev.yaml -f compose.metrics.yaml up
+#   podman-compose -f compose.yaml -f compose.metrics.yaml up
+
+services:
+  prometheus:
+    image: quay.io/prometheus/prometheus:latest
+    container_name: graupel-prometheus
+    network_mode: host
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+
+  grafana:
+    image: docker.io/grafana/grafana:latest
+    container_name: graupel-grafana
+    network_mode: host
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    volumes:
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro,Z
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro,Z

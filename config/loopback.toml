@@ -1,0 +1,36 @@
+# Graupel — loopback test configuration
+#
+# Uses the loopback interface (127.0.0.1) for multicast join so that it
+# receives datagrams from a Supercell instance also configured with
+# multicast_iface = "127.0.0.1". On RHEL/Fedora hosts multicast loopback
+# only works reliably on the loopback interface for non-root processes.
+#
+# Run with:
+#   podman run --rm --network host \
+#     -v "$PWD/config:/config:ro" \
+#     localhost/graupel:latest --config /config/loopback.toml
+
+[dis]
+multicast_addr  = "127.0.0.1"
+port            = 21100
+exercise_id     = 1
+
+[websocket]
+address = "0.0.0.0"
+port    = 21400
+
+[la-cal]
+ws_url = "ws://127.0.0.1:21402"
+service_id = "graupel"
+subscriptions = [
+    { sid = "s4", message_name = "SystemStatus", topic = "mission.system-status" },
+    { sid = "s11", message_name = "ServiceStatus", topic = "mission.service-status" }
+]
+
+[health]
+enabled = true
+address = "0.0.0.0"
+port    = 21401
+
+[registry]
+reap_timeout_secs = 30

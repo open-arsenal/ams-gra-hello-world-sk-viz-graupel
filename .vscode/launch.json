@@ -1,0 +1,129 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug unit tests in library 'graupel'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test"
+                ]
+            }
+        },
+        {
+            "name": "Debug executable 'graupel'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "run",
+                    "--bin=graupel"
+                ]
+            },
+            "args": []
+        },
+        {
+            "name": "Debug unit tests in executable 'graupel'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--bin=graupel"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'cli'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=cli"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'config'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=config"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'czml'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=czml"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'dis_parse'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=dis_parse"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'dis_receiver'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=dis_receiver"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'exercise_filter'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=exercise_filter"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'registry'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=registry"
+                ]
+            }
+        },
+        {
+            "name": "Debug integration test 'ws_server'",
+            "type": "lldb",
+            "request": "launch",
+            "cargo": {
+                "args": [
+                    "test",
+                    "--test=ws_server"
+                ]
+            }
+        }
+    ]
+}

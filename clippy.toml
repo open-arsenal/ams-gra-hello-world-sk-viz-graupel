@@ -1,0 +1,2 @@
+doc-valid-idents = ["DIS", "PDU", "PDUs", "CZML", "ECEF", "WebSocket", "WebSockets"]
+too-many-arguments-threshold = 8
