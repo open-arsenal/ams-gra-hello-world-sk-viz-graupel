@@ -12,6 +12,7 @@
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Basic Usage](#basic-usage)
+- [Supported Development Paths](#supported-development-paths)
 - [Architecture](#architecture)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
@@ -29,9 +30,9 @@
 
 ## Prerequisites
 
-- Rust Toolchain (matching `rust-toolchain.toml`)
-- Podman (for containerized execution)
-- Sleet dependencies (requires checking out the `sleet` repository in `sleet/` or providing an override via `Cargo.toml`)
+- Local Rust Toolchain matching `rust-toolchain.toml` (for host builds)
+- Podman (for containerized builds and execution)
+- GNU Make (for driving build and test targets)
 
 ## Installation
 
@@ -83,6 +84,40 @@ Run the application natively using cargo:
 ```bash
 cargo run -- --config config/graupel.toml
 ```
+
+## Supported Development Paths
+
+This repository adopts the Unified Makefile Contract (`CONTAINER ?= 0`) and supports four development workflows:
+
+### 1. Direct Host Execution (Default)
+Run validation and builds directly on the host using the local Rust toolchain:
+```bash
+make check       # Format, Clippy, and documentation checks
+make test        # Run workspace test suite (unit and integration tests)
+make gate-fast   # Fast iteration loop (check-fast + test-fast)
+make gate        # Full validation gate (check + test + audit)
+make build       # Compile workspace in debug profile
+```
+*Note: Sleet dependencies in `sleet/` are automatically resolved from your local workspace (`../../infra/sleet`) or fetched if missing.*
+
+### 2. Containerized Development (`CONTAINER=1`)
+Wrap execution in a development container via Podman without installing local Rust tooling:
+```bash
+export CONTAINER=1
+make gate-fast   # Executes check-fast and test-fast inside graupel-dev container
+make gate        # Executes full validation gate inside container
+```
+
+### 3. Container Image Assembly
+Build the multi-stage container images locally:
+```bash
+make build-runtime-image    # Build minimal production runtime image (graupel:latest)
+make build-builder-image    # Build builder/dev images (graupel-builder:latest, graupel-dev:latest)
+make image                  # Alias to build-runtime-image
+```
+
+### 4. Devcontainer Integration
+Open in VS Code Dev Containers or any OCI-compliant devcontainer CLI (`.devcontainer/devcontainer.json` targets the `dev` stage in `Containerfile`).
 
 ## Architecture
 

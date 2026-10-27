@@ -43,6 +43,12 @@ target/
 **/*.rs.bk
 *.pdb
 
+# === Python (scripts) ===
+__pycache__/
+*.pyc
+.venv/
+venv/
+
 # === Project/local tooling ===
 .idea/
 *.code-workspace

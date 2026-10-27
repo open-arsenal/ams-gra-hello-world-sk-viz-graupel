@@ -28,9 +28,9 @@ Graupel is evaluated as a pure software service conforming to the OMS Service MP
 - **Lifecycle Management**: Yes. Graupel conforms to standard process lifecycle and LA-CAL connection management.
 - **Isolator Functionality**: Assessed IAW GRA-MPU-002, GRA-MPU-004, GRA-MPU-026, and GRA-MPU-027.
 
-### 3.3. Interface Design Descriptions (IDDs)
+### 3.3. Interface Description Documents (IDDs)
 
-- **Message Exchange Layer (MEL)**: N/A - Graupel does not have a MEL interface.
+- **MFA Encapsulation Layer (MEL)**: N/A - Graupel does not have a MEL interface.
 
 ### 3.4. GRA Requirements Table
 
