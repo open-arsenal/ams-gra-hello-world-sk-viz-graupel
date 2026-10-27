@@ -17,7 +17,7 @@ Graupel provides visualization bridging capabilities (transforming DIS and UCI i
 ## 3. AMS GRA Interfaces & Openness
 
 - **Transport (OMS-Facing)**: Graupel utilizes the Abstract Service Bus (ASB) provided by the hosting platform, accessed via the OMS Critical Abstraction Layer (CAL). This interface is **Open**.
-- **Message Exchange Layer (MEL)**: N/A - Graupel does not have a MEL interface.
+- **MFA Encapsulation Layer (MEL)**: N/A - Graupel does not have a MEL interface.
 - **Transport (External)**:
   - **DIS Interface**: Standard DIS protocol over UDP. This interface is **Open**.
   - **WebSocket Interface**: Open standard WebSocket endpoint for client access. This interface is **Open**.
@@ -46,5 +46,5 @@ Per AMS GRA guidelines, Graupel physically and logically isolates the Mission Sy
 
 ### 5.2. Application Security Testing
 
-- **Static Application Security Analysis (SAST)**: Enforced via `cargo clippy`, `cargo audit`, and `cargo deny` during the CI pipeline.
+- **Static Application Security Testing (SAST)**: Enforced via `cargo clippy`, `cargo audit`, and `cargo deny` during the CI pipeline.
 - **Dynamic Application Security Testing (DAST)**: Assessed via end-to-end launch tests and network interface verification.

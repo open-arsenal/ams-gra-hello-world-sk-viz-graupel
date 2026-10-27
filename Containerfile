@@ -20,10 +20,15 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 RUN rustup component add rustfmt clippy \
     && cargo install cargo-audit --version 0.22.1 --locked \
     && cargo install cargo-deny --version 0.19.4 --locked \
-    && cargo install cargo-about --version 0.9.0 --locked --features cli \
-    && command -v cargo-audit \
-    && command -v cargo-deny \
-    && command -v cargo-about
+    && cargo install cargo-about --version 0.9.0 --locked --features cli
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:${PATH}"
+
+RUN mv /root/.rustup /usr/local/rustup \
+    && mv /root/.cargo /usr/local/cargo \
+    && chmod -R a+rwX /usr/local/rustup /usr/local/cargo
 
 # ---- Builder ----
 FROM dev AS builder
@@ -31,8 +36,9 @@ WORKDIR /build
 
 COPY . .
 # Build artifacts only. Do not run tests/checks here by default.
-RUN cargo build --workspace --release \
-    && cargo doc --workspace --no-deps --document-private-items
+RUN cargo build --locked --workspace --release \
+    && cargo doc --locked --workspace --no-deps --document-private-items \
+    && cargo about generate --config .cargo/about.toml .cargo/about.hbs > THIRD_PARTY_LICENSES.html
 
 # ---- Builder Cache ----
 # Allows CI to substitute a pre-built builder image from the registry,

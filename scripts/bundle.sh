@@ -18,7 +18,9 @@ ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
 SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
-REGISTRY="${CI_REGISTRY_IMAGE:-registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/graupel}"
+CI_REGISTRY="${CI_REGISTRY:-registry.gitlab.com}"
+HELLO_WORLD_SK_NAMESPACE="${HELLO_WORLD_SK_NAMESPACE:-open-arsenal/ams-gra/hello-world-sk}"
+REGISTRY="${CI_REGISTRY_IMAGE:-${CI_REGISTRY}/${HELLO_WORLD_SK_NAMESPACE}/viz/graupel}"
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 if [[ "$VARIANT" != "runtime" && "$VARIANT" != "devkit" ]]; then
@@ -51,6 +53,36 @@ if [[ "$VARIANT" == "devkit" ]]; then
 fi
 
 BUILDER_IMAGE_REF="${REGISTRY}/builder:${TAG}"
+
+extract_licenses() {
+  if [[ -f "THIRD_PARTY_LICENSES.html" ]]; then
+    return 0
+  fi
+
+  echo "Extracting THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}..."
+  local container_id=""
+
+  if ! container_id=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}"); then
+    echo "ERROR: failed to create extraction container from ${BUILDER_IMAGE_REF}" >&2
+    exit 1
+  fi
+
+  if buildah run "$container_id" test -f /build/THIRD_PARTY_LICENSES.html 2>/dev/null; then
+    if ! buildah run "$container_id" cat /build/THIRD_PARTY_LICENSES.html > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to extract /build/THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}" >&2
+      exit 1
+    fi
+  else
+    if ! buildah run "$container_id" sh -c 'cd /build && cargo about generate --config .cargo/about.toml .cargo/about.hbs' > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to generate THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}" >&2
+      exit 1
+    fi
+  fi
+
+  buildah rm "$container_id" >/dev/null 2>&1 || true
+}
 
 extract_rustdoc() {
   local container_id=""
@@ -97,6 +129,8 @@ cp -r config "${BUNDLE_DIR}/config"
 
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
 mkdir -p "${BUNDLE_DIR}/LICENSES" "${BUNDLE_DIR}/sboms"
+
+extract_licenses
 
 # Required contract files
 require_file LICENSE
