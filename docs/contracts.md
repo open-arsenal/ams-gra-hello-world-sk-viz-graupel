@@ -312,10 +312,10 @@ UCI-derived packets do not use DIS stale-timeout behavior. Without an explicit s
 ### 7.2 Snapshot on connect
 
 When a client connects:
-1. Graupel sends current entity snapshot packets (one per entity)
+1. Graupel sends current stateful snapshot packets (active DIS entities plus current stateful UCI facets keyed by `uci-<message_type>-<UUID>`; transient detection and alert messages such as `SignalReport`, `ObservationMeasurementReport`, and `OperatorNotification` are broadcast live only and excluded from the reconnect snapshot)
 2. Graupel then streams live add/update/delete packets
 
-Graupel subscribes each client to live broadcast delivery before fetching the snapshot to ensure no live updates are missed during snapshot transmission. Because CZML operations are idempotent by entity ID, any duplicate updates received during this overlap are harmless.
+Graupel subscribes each client to live broadcast delivery before fetching the snapshot to ensure no live updates are missed during snapshot transmission. Because CZML operations are idempotent by entity ID and UCI message facet, any duplicate updates received during this overlap are harmless.
 
 Snapshot order is unspecified.
 

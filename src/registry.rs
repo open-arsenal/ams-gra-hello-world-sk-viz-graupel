@@ -74,16 +74,34 @@ pub enum RegistryEvent {
     Updated(EntityKey),
 }
 
+/// Maximum number of concurrent DIS entities tracked in [`EntityRegistry`].
+pub const MAX_TRACKED_ENTITIES: usize = 1024;
+
 /// Hold all live tracked entities.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EntityRegistry {
     entities: HashMap<EntityKey, TrackedEntity>,
+    max_entities: usize,
+}
+
+impl Default for EntityRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EntityRegistry {
-    /// Create an empty entity registry.
+    /// Create an empty entity registry with the default capacity bound ([`MAX_TRACKED_ENTITIES`]).
     pub fn new() -> Self {
-        Self::default()
+        Self::with_max_entities(MAX_TRACKED_ENTITIES)
+    }
+
+    /// Create an empty entity registry with a custom maximum entity count bound.
+    pub fn with_max_entities(max_entities: usize) -> Self {
+        Self {
+            entities: HashMap::new(),
+            max_entities: max_entities.max(1),
+        }
     }
 
     /// Insert or refresh an entity from a parsed `EntityState`.
@@ -120,6 +138,9 @@ impl EntityRegistry {
             *existing = tracked;
             Some(RegistryEvent::Updated(key))
         } else {
+            if self.entities.len() >= self.max_entities {
+                return None;
+            }
             self.entities.insert(key, tracked);
             Some(RegistryEvent::Added(key))
         }
@@ -138,6 +159,12 @@ impl EntityRegistry {
                 true
             }
         });
+        if !expired.is_empty()
+            && self.entities.capacity() > 1024
+            && self.entities.capacity() > self.entities.len().saturating_mul(4)
+        {
+            self.entities.shrink_to(self.entities.len().max(64));
+        }
         expired
     }
 
@@ -245,5 +272,29 @@ mod tests {
             registry.get(&EntityKey::new(1, 2, 42)).unwrap().last_seen,
             now
         );
+    }
+
+    #[test]
+    fn test_update_enforces_max_entities_bound() {
+        let mut registry = EntityRegistry::with_max_entities(2);
+        let now = Instant::now();
+
+        assert!(matches!(
+            registry.update(&make_es(1), 10, now),
+            Some(RegistryEvent::Added(_))
+        ));
+        assert!(matches!(
+            registry.update(&make_es(2), 10, now),
+            Some(RegistryEvent::Added(_))
+        ));
+        // Third distinct entity is rejected while at capacity
+        assert!(registry.update(&make_es(3), 10, now).is_none());
+        assert_eq!(registry.len(), 2);
+
+        // Existing tracked entities still update normally
+        assert!(matches!(
+            registry.update(&make_es(1), 11, now),
+            Some(RegistryEvent::Updated(_))
+        ));
     }
 }

@@ -416,7 +416,7 @@ async fn main() -> anyhow::Result<()> {
             let la_cal_service_id = config.la_cal.service_id.clone();
             let la_cal_subscriptions = config.la_cal.subscriptions.clone();
             let running_uci = Arc::clone(&running);
-            let shared_snapshot = Arc::new(std::sync::Mutex::new(HashMap::<String, String>::new()));
+            let shared_snapshot = Arc::new(std::sync::Mutex::new(SnapshotStore::new()));
             let uci_shared_snapshot = Arc::clone(&shared_snapshot);
             let active_mission_uuid = mission_uuid;
 
@@ -429,10 +429,10 @@ async fn main() -> anyhow::Result<()> {
                             dis_update_shared_snapshot
                                 .lock()
                                 .unwrap()
-                                .insert(id, json_str);
+                                .upsert_dis(id, json_str);
                         }
                         Ok(Some((id, None))) => {
-                            dis_update_shared_snapshot.lock().unwrap().remove(&id);
+                            dis_update_shared_snapshot.lock().unwrap().remove_dis(&id);
                         }
                         Ok(None) => break,
                         Err(_) => {} // Timeout, loop back to check running flag
@@ -460,6 +460,9 @@ async fn main() -> anyhow::Result<()> {
 
                     let options = sleet_client::InitOptions {
                         verbose: false,
+                        max_message_size: MAX_LA_CAL_FRAME_BYTES,
+                        max_frame_size: MAX_LA_CAL_FRAME_BYTES,
+                        max_write_buffer_size: MAX_LA_CAL_FRAME_BYTES,
                         ..Default::default()
                     };
                     let mut client = match sleet_client::CalClient::connect_with_options(
@@ -492,13 +495,14 @@ async fn main() -> anyhow::Result<()> {
                                 metrics::counter!("graupel_uci_messages_received_total")
                                     .increment(1);
                                 let json_payload = msg.payload;
+                                let message_name = la_cal_subscriptions
+                                    .iter()
+                                    .find(|sub| sub.sid == msg.sid)
+                                    .map_or("Unknown", |sub| sub.message_name.as_str());
                                 let translated = process_uci_payload(
                                     &msg.sid,
                                     &json_payload,
-                                    la_cal_subscriptions
-                                        .iter()
-                                        .find(|sub| sub.sid == msg.sid)
-                                        .map_or("Unknown", |sub| sub.message_name.as_str()),
+                                    message_name,
                                     active_mission_uuid,
                                 );
 
@@ -511,24 +515,16 @@ async fn main() -> anyhow::Result<()> {
                                         if let Err(e) = uci_broadcast_tx.send(json_str.clone()) {
                                             tracing::debug!(error = %e, "dropping UCI packet: broadcast channel full or closed");
                                         }
-                                        if let Some(entity_packet) =
-                                            packet.as_array().and_then(|a| a.get(1))
-                                            && let Some(id) =
-                                                entity_packet.get("id").and_then(|id| id.as_str())
-                                        {
-                                            {
-                                                let mut map = uci_shared_snapshot.lock().unwrap();
-                                                if entity_packet
-                                                    .get("delete")
-                                                    .and_then(serde_json::Value::as_bool)
-                                                    == Some(true)
-                                                {
-                                                    map.remove(id);
-                                                } else {
-                                                    map.insert(id.to_string(), json_str);
-                                                }
-                                            }
-                                        }
+                                        let snapshot_type = canonical_uci_type_from_payload(
+                                            &json_payload,
+                                            message_name,
+                                        );
+                                        apply_uci_packet_to_snapshot(
+                                            &mut uci_shared_snapshot.lock().unwrap(),
+                                            snapshot_type,
+                                            &packet,
+                                            json_str,
+                                        );
                                     }
                                 } else if let Some(Err(e)) = translated {
                                     tracing::warn!(error = %e, sid = %msg.sid, "failed to translate UCI message");
@@ -772,13 +768,202 @@ fn sweep_reapable(
     }
 }
 
-/// Publish the latest full snapshot for future client connections.
+/// Maximum LA-CAL WebSocket message and frame size accepted by Graupel (4 `MiB`).
+const MAX_LA_CAL_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum number of entries retained per domain (DIS and UCI) in the reconnect snapshot store.
+const MAX_SNAPSHOT_ENTRIES: usize = 1024;
+
+/// Bounded reconnect snapshot store with isolated DIS and UCI domains, dirty tracking, and LRU eviction.
+#[derive(Debug)]
+struct SnapshotStore {
+    dis_entries: HashMap<String, (String, u64)>,
+    uci_entries: HashMap<String, (String, u64)>,
+    next_seq: u64,
+    max_entries_per_domain: usize,
+    dirty: bool,
+}
+
+impl Default for SnapshotStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SnapshotStore {
+    fn new() -> Self {
+        Self::with_max_entries(MAX_SNAPSHOT_ENTRIES)
+    }
+
+    fn with_max_entries(max_entries_per_domain: usize) -> Self {
+        Self {
+            dis_entries: HashMap::new(),
+            uci_entries: HashMap::new(),
+            next_seq: 0,
+            max_entries_per_domain: max_entries_per_domain.max(1),
+            dirty: false,
+        }
+    }
+
+    fn upsert_into_domain(
+        domain: &mut HashMap<String, (String, u64)>,
+        next_seq: &mut u64,
+        max_entries: usize,
+        dirty: &mut bool,
+        key: String,
+        packet_json: String,
+    ) {
+        *next_seq = next_seq.wrapping_add(1);
+        let seq = *next_seq;
+
+        if let Some((existing_json, existing_seq)) = domain.get_mut(&key) {
+            *existing_seq = seq;
+            if *existing_json != packet_json {
+                *existing_json = packet_json;
+                *dirty = true;
+            }
+            return;
+        }
+
+        while domain.len() >= max_entries {
+            if let Some(oldest_key) = domain
+                .iter()
+                .min_by_key(|(_, (_, s))| *s)
+                .map(|(k, _)| k.clone())
+            {
+                domain.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+
+        domain.insert(key, (packet_json, seq));
+        *dirty = true;
+    }
+
+    fn remove_from_domain(
+        domain: &mut HashMap<String, (String, u64)>,
+        max_entries: usize,
+        dirty: &mut bool,
+        key: &str,
+    ) {
+        if domain.remove(key).is_some() {
+            *dirty = true;
+            if domain.capacity() > max_entries.saturating_mul(2) {
+                domain.shrink_to(max_entries);
+            }
+        }
+    }
+
+    fn upsert_dis(&mut self, key: String, packet_json: String) {
+        Self::upsert_into_domain(
+            &mut self.dis_entries,
+            &mut self.next_seq,
+            self.max_entries_per_domain,
+            &mut self.dirty,
+            key,
+            packet_json,
+        );
+    }
+
+    fn remove_dis(&mut self, key: &str) {
+        Self::remove_from_domain(
+            &mut self.dis_entries,
+            self.max_entries_per_domain,
+            &mut self.dirty,
+            key,
+        );
+    }
+
+    fn upsert_uci(&mut self, key: String, packet_json: String) {
+        Self::upsert_into_domain(
+            &mut self.uci_entries,
+            &mut self.next_seq,
+            self.max_entries_per_domain,
+            &mut self.dirty,
+            key,
+            packet_json,
+        );
+    }
+
+    fn remove_uci(&mut self, key: &str) {
+        Self::remove_from_domain(
+            &mut self.uci_entries,
+            self.max_entries_per_domain,
+            &mut self.dirty,
+            key,
+        );
+    }
+
+    fn take_if_dirty(&mut self) -> Option<Vec<String>> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        Some(
+            self.dis_entries
+                .values()
+                .chain(self.uci_entries.values())
+                .map(|(json, _)| json.clone())
+                .collect(),
+        )
+    }
+}
+
+/// Extract the canonical UCI message type from a raw OMS JSON payload when available.
+fn canonical_uci_type_from_payload<'a>(payload: &str, fallback: &'a str) -> &'a str {
+    const CANDIDATES: [&str; 12] = [
+        "PositionReportDetailed",
+        "PositionReport",
+        "NavigationReport",
+        "SystemStatus",
+        "SubsystemStatus",
+        "ServiceStatus",
+        "OperatorNotification",
+        "ESM_Activity",
+        "SignalReport",
+        "PO_Activity",
+        "ObservationMeasurementReport",
+        "Entity",
+    ];
+    if let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(payload)
+    {
+        for candidate in CANDIDATES {
+            if root.contains_key(candidate) {
+                return candidate;
+            }
+        }
+    }
+    fallback
+}
+
+/// Apply a translated UCI CZML packet to the reconnect snapshot store.
+fn apply_uci_packet_to_snapshot(
+    store: &mut SnapshotStore,
+    message_type: &str,
+    packet: &serde_json::Value,
+    json_str: String,
+) {
+    match graupel::uci_czml::classify_uci_snapshot_packet(message_type, packet) {
+        Some(graupel::uci_czml::UciSnapshotUpdate::Upsert { key }) => {
+            store.upsert_uci(key, json_str);
+        }
+        Some(graupel::uci_czml::UciSnapshotUpdate::Remove { key }) => {
+            store.remove_uci(&key);
+        }
+        Some(graupel::uci_czml::UciSnapshotUpdate::LiveOnly) | None => {}
+    }
+}
+
+/// Publish the latest full snapshot for future client connections when dirty.
 fn update_snapshot(
     snapshot_tx: &watch::Sender<Vec<String>>,
-    snapshot_map: &std::sync::Mutex<HashMap<String, String>>,
+    snapshot_store: &std::sync::Mutex<SnapshotStore>,
 ) {
-    let packets: Vec<String> = snapshot_map.lock().unwrap().values().cloned().collect();
-    snapshot_tx.send_replace(packets);
+    let maybe_packets = snapshot_store.lock().unwrap().take_if_dirty();
+    if let Some(packets) = maybe_packets {
+        snapshot_tx.send_replace(packets);
+    }
 }
 
 /// Run a periodic background task to update the snapshot watch channel.
@@ -786,12 +971,12 @@ async fn run_snapshot_loop(
     running: Arc<AtomicBool>,
     interval_duration: Duration,
     snapshot_tx: watch::Sender<Vec<String>>,
-    snapshot_map: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    snapshot_store: Arc<std::sync::Mutex<SnapshotStore>>,
 ) {
     let mut interval = tokio::time::interval(interval_duration);
     while running.load(Ordering::Relaxed) {
         interval.tick().await;
-        update_snapshot(&snapshot_tx, &snapshot_map);
+        update_snapshot(&snapshot_tx, &snapshot_store);
     }
     tracing::info!("snapshot background loop exited");
 }
@@ -871,8 +1056,9 @@ mod tests {
     use tokio::sync::{broadcast, watch};
 
     use super::{
-        CliAction, format_entity_id, process_receive_result, process_uci_payload,
-        run_snapshot_loop, usage_text,
+        CliAction, SnapshotStore, apply_uci_packet_to_snapshot, canonical_uci_type_from_payload,
+        format_entity_id, process_receive_result, process_uci_payload, run_snapshot_loop,
+        update_snapshot, usage_text,
     };
     use graupel::registry::EntityRegistry;
 
@@ -962,22 +1148,22 @@ mod tests {
     async fn run_snapshot_loop_ticks_and_exits() {
         let running = Arc::new(AtomicBool::new(true));
         let (snapshot_tx, mut snapshot_rx) = watch::channel(Vec::new());
-        let snapshot_map = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let snapshot_store = Arc::new(std::sync::Mutex::new(SnapshotStore::new()));
 
-        snapshot_map
+        snapshot_store
             .lock()
             .unwrap()
-            .insert("test-id".to_string(), "test-packet".to_string());
+            .upsert_dis("test-id".to_string(), "test-packet".to_string());
 
         let running_clone = Arc::clone(&running);
-        let map_clone = Arc::clone(&snapshot_map);
+        let store_clone = Arc::clone(&snapshot_store);
 
         let handle = tokio::spawn(async move {
             run_snapshot_loop(
                 running_clone,
                 Duration::from_millis(10), // fast tick for test
                 snapshot_tx,
-                map_clone,
+                store_clone,
             )
             .await;
         });
@@ -1001,6 +1187,167 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         handle.await.expect("snapshot loop task panicked");
+    }
+
+    #[test]
+    fn snapshot_store_ignores_transient_detections_and_namespaces_uci_state() {
+        let mut store = SnapshotStore::new();
+
+        // 1. Coexistence of PositionReport, SystemStatus, and NavigationReport for the same SystemID.UUID
+        let position_payload = include_str!("../sleet/tests/fixtures/uci/v2_5/PositionReport.json");
+        let sys_payload = include_str!("../sleet/tests/fixtures/uci/v2_5/SystemStatus.json");
+        let nav_payload = include_str!("../sleet/tests/fixtures/uci/v2_5/NavigationReport.json");
+
+        for (msg_type, payload) in [
+            ("PositionReport", position_payload),
+            ("SystemStatus", sys_payload),
+            ("NavigationReport", nav_payload),
+        ] {
+            let packet = process_uci_payload("sid", payload, msg_type, None)
+                .expect("should handle")
+                .expect("should translate");
+            let json_str = serde_json::to_string(&packet).expect("serialize");
+            apply_uci_packet_to_snapshot(&mut store, msg_type, &packet, json_str);
+        }
+
+        assert_eq!(
+            store.uci_entries.len(),
+            3,
+            "PositionReport, SystemStatus, and NavigationReport for the same SystemID UUID must coexist"
+        );
+
+        // 2. Coexistence of SubsystemStatus, ESM_Activity, and PO_Activity for the same SubsystemID.UUID
+        let sub_payload = include_str!("../sleet/tests/fixtures/uci/v2_5/SubsystemStatus.json");
+        let esm_payload = include_str!("../sleet/tests/fixtures/uci/v2_5/ESM_Activity.json");
+        let po_activity_payload = include_str!("../sleet/tests/fixtures/uci/v2_5/PO_Activity.json");
+
+        for (msg_type, payload) in [
+            ("SubsystemStatus", sub_payload),
+            ("ESM_Activity", esm_payload),
+            ("PO_Activity", po_activity_payload),
+        ] {
+            let packet = process_uci_payload("sid", payload, msg_type, None)
+                .expect("should handle")
+                .expect("should translate");
+            let json_str = serde_json::to_string(&packet).expect("serialize");
+            apply_uci_packet_to_snapshot(&mut store, msg_type, &packet, json_str);
+        }
+
+        assert_eq!(
+            store.uci_entries.len(),
+            6,
+            "SubsystemStatus, ESM_Activity, and PO_Activity for the same SubsystemID UUID must coexist"
+        );
+
+        // 3. Targeted removal of ESM_Activity via ObjectState::Removed must not remove SubsystemStatus or PO_Activity,
+        // even when subscription message_name is "Unknown".
+        let mut esm_removed_val: serde_json::Value =
+            serde_json::from_str(esm_payload).expect("valid ESM JSON");
+        esm_removed_val["ESM_Activity"]["ObjectState"] = serde_json::json!("REMOVED");
+        let esm_removed_str = serde_json::to_string(&esm_removed_val).expect("serialize");
+        let esm_delete_packet = process_uci_payload("sid", &esm_removed_str, "Unknown", None)
+            .expect("should handle")
+            .expect("should translate");
+        let esm_delete_json = serde_json::to_string(&esm_delete_packet).expect("serialize");
+        let resolved_type = canonical_uci_type_from_payload(&esm_removed_str, "Unknown");
+        apply_uci_packet_to_snapshot(
+            &mut store,
+            resolved_type,
+            &esm_delete_packet,
+            esm_delete_json,
+        );
+
+        assert_eq!(store.uci_entries.len(), 5);
+        assert!(
+            !store
+                .uci_entries
+                .contains_key("uci-ESM_Activity-550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert!(
+            store
+                .uci_entries
+                .contains_key("uci-SubsystemStatus-550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert!(
+            store
+                .uci_entries
+                .contains_key("uci-PO_Activity-550e8400-e29b-41d4-a716-446655440000")
+        );
+
+        // 4. Thousands of transient SignalReport, ObservationMeasurementReport, and OperatorNotification
+        // messages must not grow the reconnect snapshot.
+        let sig_fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../sleet/tests/fixtures/uci/v2_5/SignalReport.json"
+        ))
+        .expect("valid SignalReport JSON");
+        let op_fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../sleet/tests/fixtures/uci/v2_5/OperatorNotification.json"
+        ))
+        .expect("valid OperatorNotification JSON");
+
+        for i in 0..1000 {
+            let mut sig_val = sig_fixture.clone();
+            sig_val["SignalReport"]["MessageData"]["SignalReportID"]["UUID"] =
+                serde_json::json!(format!("00000000-0000-4000-8000-{i:012x}"));
+            let sig_str = serde_json::to_string(&sig_val).expect("serialize");
+            let sig_pkt = process_uci_payload("sid", &sig_str, "SignalReport", None)
+                .expect("should handle")
+                .expect("should translate");
+            let sig_json = serde_json::to_string(&sig_pkt).expect("serialize");
+            apply_uci_packet_to_snapshot(&mut store, "SignalReport", &sig_pkt, sig_json);
+
+            let mut op_val = op_fixture.clone();
+            op_val["OperatorNotification"]["MessageData"]["OperatorNotificationID"]["UUID"] =
+                serde_json::json!(format!("11111111-0000-4000-8000-{i:012x}"));
+            let op_str = serde_json::to_string(&op_val).expect("serialize");
+            let op_pkt = process_uci_payload("sid", &op_str, "OperatorNotification", None)
+                .expect("should handle")
+                .expect("should translate");
+            let op_json = serde_json::to_string(&op_pkt).expect("serialize");
+            apply_uci_packet_to_snapshot(&mut store, "OperatorNotification", &op_pkt, op_json);
+        }
+
+        assert_eq!(
+            store.uci_entries.len(),
+            5,
+            "Transient detection and notification messages must never enter the reconnect snapshot"
+        );
+
+        // 5. Dirty tracking only publishes when state changed
+        let (tx, mut rx) = watch::channel(Vec::new());
+        let mutex_store = std::sync::Mutex::new(store);
+        update_snapshot(&tx, &mutex_store);
+        assert!(rx.has_changed().expect("watch open"));
+        assert_eq!(rx.borrow_and_update().len(), 5);
+
+        update_snapshot(&tx, &mutex_store);
+        assert!(
+            !rx.has_changed().expect("watch open"),
+            "unchanged snapshot store must not re-clone or re-publish"
+        );
+
+        // 6. Hard capacity cap evicts oldest entry within a domain without evicting the other domain
+        let mut capped_store = SnapshotStore::with_max_entries(3);
+        capped_store.upsert_dis("dis-1-1-1".to_string(), "dis-pkt-1".to_string());
+        capped_store.upsert_uci("k1".to_string(), "p1".to_string());
+        capped_store.upsert_uci("k2".to_string(), "p2".to_string());
+        capped_store.upsert_uci("k3".to_string(), "p3".to_string());
+        // Refresh k1 so k2 is now the oldest UCI entry
+        capped_store.upsert_uci("k1".to_string(), "p1-updated".to_string());
+        capped_store.upsert_uci("k4".to_string(), "p4".to_string());
+
+        assert_eq!(capped_store.uci_entries.len(), 3);
+        assert!(capped_store.uci_entries.contains_key("k1"));
+        assert!(
+            !capped_store.uci_entries.contains_key("k2"),
+            "oldest UCI entry k2 should be evicted when max_entries_per_domain is exceeded"
+        );
+        assert!(capped_store.uci_entries.contains_key("k3"));
+        assert!(capped_store.uci_entries.contains_key("k4"));
+        assert!(
+            capped_store.dis_entries.contains_key("dis-1-1-1"),
+            "UCI churn must never evict active DIS truth entries"
+        );
     }
 
     #[test]

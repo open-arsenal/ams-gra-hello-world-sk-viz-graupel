@@ -9,7 +9,8 @@ use sleet_types::uci::v2_5::{
 };
 
 use graupel::uci_czml::{
-    format_uci_entity_id, translate_esm_activity, translate_navigation_report,
+    UciSnapshotUpdate, classify_uci_snapshot_packet, format_uci_entity_id, format_uci_snapshot_key,
+    is_snapshot_retained_uci_message, translate_esm_activity, translate_navigation_report,
     translate_observation_measurement_report, translate_operator_notification,
     translate_po_activity, translate_position_report, translate_position_report_detailed,
     translate_service_status, translate_signal_report, translate_subsystem_status,
@@ -211,4 +212,114 @@ fn removed_object_state_emits_delete_packet() {
     assert_eq!(packet[1]["id"], EXPECTED_ID);
     assert_eq!(packet[1]["delete"], true);
     assert!(packet[1]["properties"].is_null());
+}
+
+#[test]
+fn uci_snapshot_classification_separates_transient_and_namespaced_stateful_messages() {
+    let position_report: PositionReportMt = fixture_message(
+        include_str!("../sleet/tests/fixtures/uci/v2_5/PositionReport.json"),
+        "PositionReport",
+    );
+    let system_status: SystemStatusMt = fixture_message(
+        include_str!("../sleet/tests/fixtures/uci/v2_5/SystemStatus.json"),
+        "SystemStatus",
+    );
+    let navigation_report: NavigationReportMt = fixture_message(
+        include_str!("../sleet/tests/fixtures/uci/v2_5/NavigationReport.json"),
+        "NavigationReport",
+    );
+    let signal_report: SignalReportMt = fixture_message(
+        include_str!("../sleet/tests/fixtures/uci/v2_5/SignalReport.json"),
+        "SignalReport",
+    );
+    let observation_report: ObservationMeasurementReportMt = fixture_message(
+        include_str!("../sleet/tests/fixtures/uci/v2_5/ObservationMeasurementReport.json"),
+        "ObservationMeasurementReport",
+    );
+    let operator_notification: OperatorNotificationMt = fixture_message(
+        include_str!("../sleet/tests/fixtures/uci/v2_5/OperatorNotification.json"),
+        "OperatorNotification",
+    );
+
+    let pos_pkt = translate_position_report(&position_report).expect("translate");
+    let sys_pkt = translate_system_status(&system_status).expect("translate");
+    let nav_pkt = translate_navigation_report(&navigation_report).expect("translate");
+
+    // Wire CZML ID stays "uci-<UUID>", while snapshot keys are namespaced by message_type
+    assert_eq!(pos_pkt[1]["id"], EXPECTED_ID);
+    assert_eq!(sys_pkt[1]["id"], EXPECTED_ID);
+    assert_eq!(nav_pkt[1]["id"], EXPECTED_ID);
+
+    assert_eq!(
+        classify_uci_snapshot_packet("PositionReport", &pos_pkt),
+        Some(UciSnapshotUpdate::Upsert {
+            key: format_uci_snapshot_key("PositionReport", UUID),
+        })
+    );
+    assert_eq!(
+        classify_uci_snapshot_packet("SystemStatus", &sys_pkt),
+        Some(UciSnapshotUpdate::Upsert {
+            key: format_uci_snapshot_key("SystemStatus", UUID),
+        })
+    );
+    assert_eq!(
+        classify_uci_snapshot_packet("NavigationReport", &nav_pkt),
+        Some(UciSnapshotUpdate::Upsert {
+            key: format_uci_snapshot_key("NavigationReport", UUID),
+        })
+    );
+
+    // Transient detection/event types are classified as LiveOnly
+    assert!(!is_snapshot_retained_uci_message("SignalReport"));
+    assert!(!is_snapshot_retained_uci_message(
+        "ObservationMeasurementReport"
+    ));
+    assert!(!is_snapshot_retained_uci_message("OperatorNotification"));
+
+    let sig_pkt = translate_signal_report(&signal_report).expect("translate");
+    let obs_pkt = translate_observation_measurement_report(&observation_report).expect("translate");
+    let op_pkt = translate_operator_notification(&operator_notification).expect("translate");
+
+    assert_eq!(
+        classify_uci_snapshot_packet("SignalReport", &sig_pkt),
+        Some(UciSnapshotUpdate::LiveOnly)
+    );
+    assert_eq!(
+        classify_uci_snapshot_packet("ObservationMeasurementReport", &obs_pkt),
+        Some(UciSnapshotUpdate::LiveOnly)
+    );
+    assert_eq!(
+        classify_uci_snapshot_packet("OperatorNotification", &op_pkt),
+        Some(UciSnapshotUpdate::LiveOnly)
+    );
+
+    // Stateful message with ObjectState::Removed emits Remove for its namespaced key
+    let mut esm_val = fixture_value(include_str!(
+        "../sleet/tests/fixtures/uci/v2_5/ESM_Activity.json"
+    ));
+    esm_val["ESM_Activity"]["ObjectState"] = json!("REMOVED");
+    let esm_removed: EsmActivityMt =
+        serde_json::from_value(esm_val["ESM_Activity"].clone()).expect("valid ESM_Activity");
+    let esm_del_pkt = translate_esm_activity(&esm_removed).expect("translate");
+
+    assert_eq!(
+        classify_uci_snapshot_packet("ESM_Activity", &esm_del_pkt),
+        Some(UciSnapshotUpdate::Remove {
+            key: format_uci_snapshot_key("ESM_Activity", UUID),
+        })
+    );
+    assert_eq!(
+        classify_uci_snapshot_packet("EsmActivity", &esm_del_pkt),
+        Some(UciSnapshotUpdate::Remove {
+            key: format_uci_snapshot_key("ESM_Activity", UUID),
+        })
+    );
+
+    // Unknown or unmapped UCI message types are rejected by the allowlist
+    assert!(!is_snapshot_retained_uci_message("Unknown"));
+    assert!(!is_snapshot_retained_uci_message("RoutePlan"));
+    assert_eq!(
+        classify_uci_snapshot_packet("Unknown", &esm_del_pkt),
+        Some(UciSnapshotUpdate::LiveOnly)
+    );
 }
