@@ -17,6 +17,104 @@ pub fn format_uci_entity_id(uuid: &str) -> String {
     format!("uci-{uuid}")
 }
 
+/// Format the reconnect snapshot key for a stateful UCI message.
+///
+/// Includes both the UCI `message_type` and primary `uuid` so multiple
+/// stateful message facets sharing the same system or subsystem UUID
+/// (such as `PositionReport`, `SystemStatus`, and `NavigationReport`, or
+/// `SubsystemStatus`, `ESM_Activity`, and `PO_Activity`) coexist in the
+/// reconnect snapshot without overwriting one another.
+pub fn format_uci_snapshot_key(message_type: &str, uuid: &str) -> String {
+    format!("uci-{message_type}-{uuid}")
+}
+
+/// Normalize a UCI message type identifier to its canonical wire root name.
+pub fn canonical_uci_message_type(message_type: &str) -> &str {
+    match message_type {
+        "EsmActivity" => "ESM_Activity",
+        "PoActivity" => "PO_Activity",
+        other => other,
+    }
+}
+
+/// Return whether a translated UCI message type represents stateful current
+/// state that should be retained in the reconnect snapshot.
+///
+/// Only explicitly allowlisted stateful UCI message types are retained in the
+/// reconnect snapshot. High-rate transient detection and alert messages
+/// (`SignalReport`, `ObservationMeasurementReport`, `OperatorNotification`) and
+/// any unknown or unmapped message types are broadcast live only so memory
+/// remains bounded and late-joining clients are not flooded with historical
+/// detections or stale alert popups.
+pub fn is_snapshot_retained_uci_message(message_type: &str) -> bool {
+    matches!(
+        canonical_uci_message_type(message_type),
+        "PositionReport"
+            | "PositionReportDetailed"
+            | "NavigationReport"
+            | "SystemStatus"
+            | "SubsystemStatus"
+            | "ServiceStatus"
+            | "ESM_Activity"
+            | "PO_Activity"
+            | "Entity"
+    )
+}
+
+/// Describe how a translated UCI CZML packet should update the reconnect snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UciSnapshotUpdate {
+    /// Transient event/detection message: broadcast live only, do not store in snapshot.
+    LiveOnly,
+    /// Upsert the serialized CZML packet under the namespaced snapshot key.
+    Upsert {
+        /// Namespaced reconnect snapshot key (`uci-<message_type>-<uuid>`).
+        key: String,
+    },
+    /// Remove the namespaced snapshot key from the reconnect snapshot.
+    Remove {
+        /// Namespaced reconnect snapshot key (`uci-<message_type>-<uuid>`).
+        key: String,
+    },
+}
+
+/// Determine the reconnect snapshot update action for a translated UCI CZML packet.
+pub fn classify_uci_snapshot_packet(
+    message_type: &str,
+    packet: &Value,
+) -> Option<UciSnapshotUpdate> {
+    let entity_packet = packet.as_array()?.get(1)?;
+    let effective_type = canonical_uci_message_type(
+        entity_packet
+            .get("properties")
+            .and_then(|props| props.get("message_type"))
+            .and_then(Value::as_str)
+            .unwrap_or(message_type),
+    );
+
+    if !is_snapshot_retained_uci_message(effective_type) {
+        return Some(UciSnapshotUpdate::LiveOnly);
+    }
+
+    let primary_uuid = entity_packet
+        .get("properties")
+        .and_then(|props| props.get("primary_uuid"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            entity_packet
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.strip_prefix("uci-"))
+        })?;
+
+    let key = format_uci_snapshot_key(effective_type, primary_uuid);
+    if entity_packet.get("delete").and_then(Value::as_bool) == Some(true) {
+        Some(UciSnapshotUpdate::Remove { key })
+    } else {
+        Some(UciSnapshotUpdate::Upsert { key })
+    }
+}
+
 /// Extract the Mission ID UUID string from a raw UCI JSON message payload.
 fn document_packet() -> Value {
     json!({

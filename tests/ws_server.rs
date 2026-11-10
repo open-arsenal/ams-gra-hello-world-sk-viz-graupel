@@ -250,6 +250,14 @@ async fn test_close_frame_drops_broadcast_receiver_promptly() {
         .await
         .expect("send close frame");
 
+    let close_reply = timeout(Duration::from_secs(1), client.next())
+        .await
+        .expect("client should receive server close reply before timeout");
+    assert!(
+        matches!(close_reply, Some(Ok(Message::Close(_)))),
+        "expected clean server close reply frame, got {close_reply:?}"
+    );
+
     wait_for_receiver_count(&tx, 0, Duration::from_secs(1)).await;
 }
 
@@ -362,4 +370,37 @@ async fn test_stalled_client_causes_send_timeout_and_disconnect() {
     // Wait for the server to drop the client due to send timeout.
     // The timeout is 5 seconds, so wait up to 10 seconds to be safe.
     wait_for_receiver_count(&tx, 0, Duration::from_secs(10)).await;
+}
+
+// ── Test 10: client Ping flushes Pong immediately while broadcast is idle ────
+
+#[tokio::test]
+async fn test_ping_flushes_pong_when_broadcast_is_idle() {
+    let server = WsServer::new(16);
+    let tx = server.broadcast_tx();
+
+    let (listener, addr) = bind_loopback();
+    tokio::spawn(server.run(listener));
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let mut client = connect_ws(addr).await;
+
+    wait_for_receiver_count(&tx, 1, Duration::from_secs(1)).await;
+
+    client
+        .send(Message::Ping(b"keepalive".as_slice().into()))
+        .await
+        .expect("send ping frame");
+
+    let pong = timeout(Duration::from_secs(1), client.next())
+        .await
+        .expect("client should receive Pong reply while broadcast stream is idle")
+        .expect("expected frame")
+        .expect("frame ok");
+
+    match pong {
+        Message::Pong(payload) => assert_eq!(payload.as_ref(), b"keepalive"),
+        other => panic!("expected Pong frame, got {other:?}"),
+    }
 }

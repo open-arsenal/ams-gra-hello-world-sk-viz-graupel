@@ -1,12 +1,13 @@
 //! WebSocket broadcast server with snapshot-first delivery.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -206,27 +207,64 @@ async fn handle_client(
         }
     }
 
-    tokio::select! {
-        () = drain_inbound_messages(receiver, peer_addr) => {}
-        () = forward_broadcast_messages(sender, live_rx, shutdown_rx, peer_addr) => {}
+    let ping_notify = Arc::new(Notify::new());
+    let inbound_ping_notify = Arc::clone(&ping_notify);
+
+    let closed_by_client = tokio::select! {
+        closed_by_client = drain_inbound_messages(receiver, inbound_ping_notify, peer_addr) => closed_by_client,
+        () = forward_broadcast_messages(&mut sender, live_rx, shutdown_rx, &ping_notify, peer_addr) => false,
+    };
+
+    if closed_by_client {
+        flush_close_handshake(&mut sender, peer_addr).await;
     }
 
     info!(peer = %peer_addr, "ws client disconnected");
 }
 
 /// Drain inbound client frames so close/error/EOF is observed promptly.
+///
+/// Returns `true` when the client initiated a WebSocket close handshake so the
+/// caller can flush the queued close reply before dropping the sink.
 async fn drain_inbound_messages(
     mut receiver: SplitStream<WebSocketStream<TcpStream>>,
+    ping_notify: Arc<Notify>,
     peer_addr: SocketAddr,
-) {
+) -> bool {
     loop {
         match receiver.next().await {
-            Some(Ok(Message::Close(_))) | None => break,
+            Some(Ok(Message::Close(_))) => return true,
+            Some(Ok(Message::Ping(_))) => {
+                ping_notify.notify_one();
+            }
+            None => return false,
             Some(Ok(_)) => {}
             Some(Err(e)) => {
                 warn!(peer = %peer_addr, error = %e, "ws recv failed");
-                break;
+                return false;
             }
+        }
+    }
+}
+
+/// Flush the outbound WebSocket close handshake after a client-initiated close.
+async fn flush_close_handshake(
+    sender: &mut SplitSink<WebSocketStream<TcpStream>, Message>,
+    peer_addr: SocketAddr,
+) {
+    match timeout(WS_CLOSE_TIMEOUT, sender.close()).await {
+        Ok(
+            Ok(())
+            | Err(
+                tokio_tungstenite::tungstenite::Error::ConnectionClosed
+                | tokio_tungstenite::tungstenite::Error::AlreadyClosed,
+            ),
+        ) => {}
+        Ok(Err(e)) => {
+            warn!(peer = %peer_addr, error = %e, "ws close flush failed");
+        }
+        Err(_) => {
+            warn!(peer = %peer_addr, "ws close flush timed out");
         }
     }
 }
@@ -237,26 +275,34 @@ async fn send_close_frame(
     peer_addr: SocketAddr,
 ) {
     match timeout(WS_CLOSE_TIMEOUT, sender.send(Message::Close(None))).await {
+        Ok(
+            Ok(())
+            | Err(
+                tokio_tungstenite::tungstenite::Error::ConnectionClosed
+                | tokio_tungstenite::tungstenite::Error::AlreadyClosed,
+            ),
+        ) => {}
         Ok(Err(e)) => {
             warn!(peer = %peer_addr, error = %e, "ws close send failed");
         }
         Err(_) => {
             warn!(peer = %peer_addr, "ws close send timed out");
         }
-        Ok(Ok(())) => {}
     }
+    flush_close_handshake(sender, peer_addr).await;
 }
 
 /// Forward broadcast channel messages to a connected WebSocket sender.
 async fn forward_broadcast_messages(
-    mut sender: SplitSink<WebSocketStream<TcpStream>, Message>,
+    sender: &mut SplitSink<WebSocketStream<TcpStream>, Message>,
     mut rx: broadcast::Receiver<String>,
     mut shutdown_rx: watch::Receiver<bool>,
+    ping_notify: &Notify,
     peer_addr: SocketAddr,
 ) {
     loop {
         if *shutdown_rx.borrow() {
-            send_close_frame(&mut sender, peer_addr).await;
+            send_close_frame(sender, peer_addr).await;
             return;
         }
 
@@ -264,12 +310,25 @@ async fn forward_broadcast_messages(
             changed = shutdown_rx.changed() => {
                 if matches!(changed, Ok(())) {
                     if *shutdown_rx.borrow() {
-                        send_close_frame(&mut sender, peer_addr).await;
+                        send_close_frame(sender, peer_addr).await;
                         return;
                     }
                 } else {
-                    send_close_frame(&mut sender, peer_addr).await;
+                    send_close_frame(sender, peer_addr).await;
                     return;
+                }
+            }
+            () = ping_notify.notified() => {
+                match timeout(WS_SEND_TIMEOUT, sender.flush()).await {
+                    Ok(Err(e)) => {
+                        warn!(peer = %peer_addr, error = %e, "ws pong flush failed");
+                        return;
+                    }
+                    Err(_) => {
+                        warn!(peer = %peer_addr, "ws pong flush timed out");
+                        return;
+                    }
+                    Ok(Ok(())) => {}
                 }
             }
             recv_result = rx.recv() => {

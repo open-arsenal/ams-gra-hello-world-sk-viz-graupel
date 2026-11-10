@@ -35,7 +35,7 @@ UDP datagrams
 OMS LA-CAL WebSocket (UCI messages)
   → mission ID filter (exact match, non-matching dropped)
   → uci_czml adapter (assemble CZML JSON packet)
-  → broadcast channel + snapshot update
+  → broadcast channel + stateful snapshot update (keyed by uci-<message_type>-<UUID>; transient detections/alerts are live-only)
 
 Stale sweep (once per receive-loop iteration):
   → EntityRegistry (find expired entities)
