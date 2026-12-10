@@ -22,7 +22,14 @@ services:
     environment:
       RUST_LOG: info
 #      RUST_LOG: ${GRAUPEL_LOG_LEVEL:-debug}
+      GRAUPEL_WS_ADDRESS: ${GRAUPEL_WS_ADDRESS:-0.0.0.0}
+      GRAUPEL_HEALTH_ADDRESS: ${GRAUPEL_HEALTH_ADDRESS:-0.0.0.0}
       GRAUPEL_HEALTH_PORT: ${GRAUPEL_HEALTH_PORT:-21401}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:$${GRAUPEL_HEALTH_PORT:-21401}/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
 
 volumes:
   graupel-cargo-registry:

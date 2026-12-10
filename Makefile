@@ -14,6 +14,8 @@ EXEC := podman run --rm \
 	$(if $(shell [ -t 0 ] && echo 1),-it,) \
 	--userns=keep-id \
 	-v $(CURDIR):/workspace:Z \
+	-e CARGO_INCREMENTAL=0 \
+	-e CARGO_TARGET_DIR=/workspace/target/container \
 	-w /workspace \
 	$(IMAGE_NAME)-dev:$(TAG)
 else
@@ -22,42 +24,42 @@ endif
 
 # Command Definitions
 CMD_BUILD          := cargo build --locked --workspace
-CMD_TEST           := cargo build --locked --workspace && cargo test --locked --workspace
+CMD_TEST           := cargo test --locked --workspace
 CMD_TEST_FAST      := cargo test --locked --workspace --lib --bins
-CMD_CHECK_FAST     := cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets -- -D warnings
-CMD_DOC            := cargo doc --locked --workspace --no-deps --document-private-items
+CMD_CHECK_FAST     := cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets -- -D warnings && python3 -m py_compile scripts/verify_czml.py
+PREBUILT_DOC       := $(shell if [ "$(CONTAINER)" != "1" ] && [ -d /build/target/doc ]; then echo 1; fi)
+PREBUILT_LICENSES  := $(shell if [ "$(CONTAINER)" != "1" ] && [ -f /build/THIRD_PARTY_LICENSES.html ]; then echo 1; fi)
+CMD_DOC            := $(if $(PREBUILT_DOC),true,cargo doc --locked --workspace --no-deps --document-private-items)
 CMD_CHECK          := $(CMD_CHECK_FAST) && $(CMD_DOC)
 CMD_FMT            := cargo fmt --all
 CMD_AUDIT          := cargo audit
-CMD_DENY           := cargo deny check --config .cargo/deny.toml
-CMD_LICENSES       := cargo about generate --config .cargo/about.toml .cargo/about.hbs > THIRD_PARTY_LICENSES.html
+CMD_DENY           := cargo deny --config .cargo/deny.toml check
+CMD_LICENSES       := $(if $(PREBUILT_LICENSES),cp /build/THIRD_PARTY_LICENSES.html ./,cargo about generate --config .cargo/about.toml .cargo/about.hbs > THIRD_PARTY_LICENSES.html)
 
 # ---- Sleet Dependency Management ----
 CI_SERVER_FQDN           ?= gitlab.com
 HELLO_WORLD_SK_NAMESPACE ?= open-arsenal/ams-gra/hello-world-sk
 SLEET_REPO               ?= https://$(CI_SERVER_FQDN)/$(HELLO_WORLD_SK_NAMESPACE)/infra/sleet.git
-SLEET_VERSION            ?= v2026.10.02
+SLEET_VERSION            ?= v2026.11.01
 
 .PHONY: ensure-sleet
 ensure-sleet:
 	@if [ ! -d "sleet/sleet-client" ] || [ ! -d "sleet/tests" ]; then \
-		echo "Sleet dependencies or test fixtures missing in sleet/..."; \
-		if [ -d "../../infra/sleet/sleet-client" ]; then \
-			echo "Copying from local workspace ../../infra/sleet..."; \
-			mkdir -p sleet; \
-			cp -r ../../infra/sleet/Cargo.toml ../../infra/sleet/Cargo.lock ../../infra/sleet/sleet ../../infra/sleet/sleet-client ../../infra/sleet/sleet-types ../../infra/sleet/tests sleet/ 2>/dev/null || true; \
-		elif [ -d "/build/sleet/sleet-client" ]; then \
+		echo "Sleet dependencies missing in sleet/..."; \
+		rm -rf sleet; \
+		if [ -d "/build/sleet/sleet-client" ]; then \
 			echo "Copying from /build/sleet..."; \
 			mkdir -p sleet; \
 			cp -r /build/sleet/* sleet/; \
 		else \
-			echo "Fetching sleet ($(SLEET_VERSION)) from $(SLEET_REPO)..."; \
-			git clone --depth 1 --branch "$(SLEET_VERSION)" "$(SLEET_REPO)" sleet; \
+			RESOLVED_SLEET="$$(if command -v hwsk-resolve-ref >/dev/null 2>&1; then hwsk-resolve-ref --dep-version "$(SLEET_VERSION)" --mode git; else printf '%s' "$(SLEET_VERSION)"; fi)"; \
+			echo "Fetching sleet ($$RESOLVED_SLEET) from $(SLEET_REPO)..."; \
+			git clone --depth 1 --branch "$$RESOLVED_SLEET" "$(SLEET_REPO)" sleet; \
 		fi; \
 	fi
 
 .PHONY: build test test-fast check check-fast fmt audit licenses gate gate-fast clean \
-	build-builder-image build-runtime-image image doc
+	build-builder-image build-runtime-image image doc verify-czml-shape verify-stale-delete
 
 # ── CANONICAL DEVELOPMENT TARGETS (Native or Container-Switched) ─────────────
 build: ensure-sleet
@@ -83,11 +85,9 @@ audit:
 	@test -f INTENT.md || { echo "ERROR: INTENT.md must exist at repository root"; exit 1; }
 	@test -f CONTRIBUTING.md || { echo "ERROR: CONTRIBUTING.md must exist at repository root"; exit 1; }
 	@if [ "$(CONTAINER)" = "1" ]; then \
-		$(EXEC) sh -c '$(CMD_AUDIT) || true'; \
-		$(EXEC) sh -c '$(CMD_DENY) || true'; \
+		$(EXEC) sh -c '$(CMD_AUDIT) && $(CMD_DENY)'; \
 	elif command -v cargo-audit >/dev/null 2>&1 && command -v cargo-deny >/dev/null 2>&1; then \
-		$(CMD_AUDIT) || true; \
-		$(CMD_DENY) || true; \
+		$(CMD_AUDIT) && $(CMD_DENY); \
 	else \
 		echo "cargo-audit or cargo-deny not installed on host; skipping native audit (enforced in container/CI)"; \
 	fi
@@ -102,7 +102,7 @@ licenses:
 	fi
 
 doc: ensure-sleet
-	$(EXEC) sh -c '$(CMD_DOC) && mkdir -p docs && rm -rf docs/html && cp -r target/doc docs/html'
+	$(EXEC) sh -c '$(CMD_DOC) && mkdir -p docs && rm -rf docs/html && cp -r "$${CARGO_TARGET_DIR:-target}/doc" docs/html'
 
 gate-fast: check-fast test-fast
 	@echo "gate-fast passed."
@@ -111,14 +111,14 @@ gate: check test audit
 	@echo "gate passed."
 
 clean:
-	rm -rf target dist build .cache tmp docs/html
+	rm -rf target dist build .cache tmp docs/html scripts/__pycache__
 	rm -f THIRD_PARTY_LICENSES.html sbom-*.cdx.json
 
 # ── CONTAINER IMAGE ASSEMBLY ──────────────────────────────────────────────────
-build-builder-image: ensure-sleet
+build-builder-image:
 	podman build --target builder -t $(IMAGE_NAME)-builder:$(TAG) -t $(IMAGE_NAME)-dev:$(TAG) -f Containerfile .
 
-build-runtime-image: ensure-sleet
+build-runtime-image:
 	podman build --target runtime -t $(IMAGE_NAME):$(TAG) -f Containerfile .
 
 image: build-runtime-image
@@ -145,3 +145,10 @@ compose-metrics-down:
 
 compose-dev-down:
 	$(COMPOSE) -f compose.yaml -f compose.dev.yaml down
+
+# ── END-TO-END VERIFICATION ───────────────────────────────────────────────────
+verify-czml-shape:
+	python3 scripts/verify_czml.py
+
+verify-stale-delete:
+	python3 scripts/verify_czml.py --stale-delete

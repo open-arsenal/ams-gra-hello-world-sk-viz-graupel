@@ -17,26 +17,26 @@ name = "graupel"
 path = "src/lib.rs"
 
 [dependencies]
-uuid = { version = "1", features = ["v5"] }
-dis-rs = "0.13"
-socket2 = "0.6"
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+uuid = { version = "1.26.1", features = ["v5"] }
+dis-rs = "0.14.0"
+socket2 = "0.6.5"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.1.6"
 anyhow = "1"
-serde_json = "1"
+serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
-tokio-tungstenite = "0.29"
-futures-util = "0.3"
-axum = "0.8"
-metrics = "0.24"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3.34"
+axum = "0.8.9"
+metrics = "0.24.6"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 sleet-client = { path = "sleet/sleet-client" }
 sleet-types = { path = "sleet/sleet-types" }
 
 [dev-dependencies]
-bytes = "1"
+bytes = "1.12.1"
 
 [lints.rust]
 unsafe_code = "forbid"

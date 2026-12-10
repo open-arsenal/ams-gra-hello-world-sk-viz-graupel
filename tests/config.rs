@@ -25,9 +25,10 @@ service_id = "graupel"
 
     assert_eq!(config.la_cal.ws_url, "ws://127.0.0.1:21402");
     assert_eq!(config.la_cal.service_id, "graupel");
+    assert_eq!(config.la_cal.service_status_interval_secs, 5);
     assert_eq!(config.registry.reap_timeout_secs, 30);
     assert!(config.health.enabled);
-    assert_eq!(config.health.address, "0.0.0.0");
+    assert_eq!(config.health.address, "127.0.0.1");
     assert_eq!(config.health.port, None);
     assert_eq!(config.websocket.channel_capacity, 32768);
     assert_eq!(config.log_format, "text");
@@ -275,6 +276,32 @@ service_id = "graupel"
             "unsupported la-cal.ws_url scheme should fail validation: {ws_url}"
         );
     }
+}
+
+#[test]
+fn from_file_rejects_zero_service_status_interval() {
+    let config_toml = r#"
+[dis]
+multicast_addr = "239.1.2.3"
+port = 3000
+exercise_id = 1
+
+[websocket]
+address = "0.0.0.0"
+port = 8765
+
+[la-cal]
+ws_url = "ws://127.0.0.1:21402"
+service_id = "graupel"
+service_status_interval_secs = 0
+"#;
+
+    let load_result = load_temp_config(config_toml);
+
+    assert!(
+        load_result.is_err(),
+        "service_status_interval_secs=0 should fail validation"
+    );
 }
 
 #[test]

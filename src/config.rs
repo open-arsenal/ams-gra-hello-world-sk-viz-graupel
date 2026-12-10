@@ -93,6 +93,10 @@ impl GraupelConfig {
             );
         }
 
+        if self.la_cal.service_status_interval_secs == 0 {
+            bail!("invalid la-cal.service_status_interval_secs=0 (must be > 0)");
+        }
+
         if self.websocket.channel_capacity == 0 {
             bail!("invalid websocket.channel_capacity=0 (must be > 0)");
         }
@@ -129,13 +133,21 @@ pub struct DisConfig {
 /// WebSocket server bind address and port.
 #[derive(Debug, Clone, Deserialize)]
 pub struct WsConfig {
-    /// Bind address (e.g. `"0.0.0.0"`).
+    /// Bind address (default `"127.0.0.1"`; overridden by `GRAUPEL_WS_ADDRESS`).
+    #[serde(default = "default_bind_address")]
     pub address: String,
     /// TCP port.
     pub port: u16,
     /// WebSocket live broadcast channel capacity.
     #[serde(default = "default_ws_channel_capacity")]
     pub channel_capacity: usize,
+}
+
+impl WsConfig {
+    /// Resolve the WebSocket listener bind address, checking `GRAUPEL_WS_ADDRESS` first.
+    pub fn resolve_address(&self, env_addr: Option<String>) -> anyhow::Result<String> {
+        resolve_bind_address(&self.address, env_addr, "GRAUPEL_WS_ADDRESS")
+    }
 }
 
 const fn default_ws_channel_capacity() -> usize {
@@ -152,6 +164,14 @@ pub struct LaCalConfig {
     /// List of topics to subscribe to.
     #[serde(default)]
     pub subscriptions: Vec<LaCalSubscription>,
+    /// Interval in seconds between periodic UCI `ServiceStatus` publications.
+    /// Default: 5
+    #[serde(default = "default_service_status_interval_secs")]
+    pub service_status_interval_secs: u64,
+}
+
+const fn default_service_status_interval_secs() -> u64 {
+    crate::service_status::DEFAULT_PUBLISH_INTERVAL_SECS
 }
 
 /// A single LA-CAL subscription definition.
@@ -171,8 +191,9 @@ pub struct HealthConfig {
     /// Enable or disable the health HTTP listener.
     #[serde(default = "default_health_enabled")]
     pub enabled: bool,
-    /// Bind address for health/readiness/status endpoints.
-    #[serde(default = "default_health_address")]
+    /// Bind address for health/readiness/status endpoints (default `"127.0.0.1"`;
+    /// overridden by `GRAUPEL_HEALTH_ADDRESS`).
+    #[serde(default = "default_bind_address")]
     pub address: String,
     /// Bind port for health/readiness/status endpoints. Overridden by `GRAUPEL_HEALTH_PORT` env var.
     pub port: Option<u16>,
@@ -198,8 +219,25 @@ const fn default_health_enabled() -> bool {
     true
 }
 
-fn default_health_address() -> String {
-    "0.0.0.0".to_string()
+fn default_bind_address() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn resolve_bind_address(
+    configured: &str,
+    env_addr: Option<String>,
+    env_var: &str,
+) -> anyhow::Result<String> {
+    if let Some(raw) = env_addr
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        raw.parse::<std::net::Ipv4Addr>()
+            .map_err(|_| anyhow::anyhow!("invalid IPv4 address in {env_var}: {raw}"))?;
+        Ok(raw)
+    } else {
+        Ok(configured.to_string())
+    }
 }
 
 const fn default_reap_timeout() -> u64 {
@@ -287,6 +325,11 @@ impl Default for IdentityConfig {
 }
 
 impl HealthConfig {
+    /// Resolve the health listener bind address, checking `GRAUPEL_HEALTH_ADDRESS` first.
+    pub fn resolve_address(&self, env_addr: Option<String>) -> anyhow::Result<String> {
+        resolve_bind_address(&self.address, env_addr, "GRAUPEL_HEALTH_ADDRESS")
+    }
+
     /// Resolve the health listener port by checking an optional environment variable first,
     /// falling back to the configured port.
     pub fn resolve_port(&self, env_port: Option<String>) -> anyhow::Result<u16> {
@@ -308,7 +351,7 @@ impl Default for HealthConfig {
     fn default() -> Self {
         Self {
             enabled: default_health_enabled(),
-            address: default_health_address(),
+            address: default_bind_address(),
             port: None,
         }
     }
@@ -330,13 +373,13 @@ mod tests {
     fn test_resolve_health_port_precedence() {
         let config_with_port = HealthConfig {
             enabled: true,
-            address: "0.0.0.0".to_string(),
+            address: default_bind_address(),
             port: Some(8080),
         };
 
         let config_without_port = HealthConfig {
             enabled: true,
-            address: "0.0.0.0".to_string(),
+            address: default_bind_address(),
             port: None,
         };
 
@@ -368,5 +411,36 @@ mod tests {
                 .resolve_port(Some("invalid".to_string()))
                 .is_err()
         );
+
+        // 6. Default bind addresses are loopback and accept valid env overrides
+        assert_eq!(HealthConfig::default().address, "127.0.0.1");
+        assert_eq!(
+            config_with_port
+                .resolve_address(Some(" 0.0.0.0 ".to_string()))
+                .unwrap(),
+            "0.0.0.0"
+        );
+        assert_eq!(
+            config_with_port
+                .resolve_address(Some("   ".to_string()))
+                .unwrap(),
+            "127.0.0.1"
+        );
+        assert!(
+            config_with_port
+                .resolve_address(Some("not-an-ip".to_string()))
+                .is_err()
+        );
+        let ws = WsConfig {
+            address: default_bind_address(),
+            port: 21400,
+            channel_capacity: default_ws_channel_capacity(),
+        };
+        assert_eq!(
+            ws.resolve_address(Some("0.0.0.0".to_string())).unwrap(),
+            "0.0.0.0"
+        );
+        assert!(ws.resolve_address(Some("not-an-ip".to_string())).is_err());
+        assert!(ws.resolve_address(Some("::1".to_string())).is_err());
     }
 }

@@ -4,7 +4,7 @@
 [![Pipeline Status](https://img.shields.io/gitlab/pipeline-status/open-arsenal/ams-gra/hello-world-sk/viz/graupel?branch=main)](https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/graupel/-/pipelines)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-> Graupel is a simulation-to-CZML bridge service. It ingests DIS `EntityState` PDUs over UDP, as well as UCI messages via an OMS Language Agnostic CAL (LA-CAL), and emits CZML JSON packets over WebSocket for real-time visualization clients such as Cesium.
+> Graupel is a simulation-to-CZML bridge service. It ingests DIS `EntityState` PDUs over UDP and UCI v2.5 messages via an OMS Language Agnostic CAL (LA-CAL), periodically publishes UCI v2.5 `ServiceStatus` messages onto LA-CAL topic `mission.service-status`, and emits CZML JSON packets over WebSocket for real-time visualization clients such as Cesium.
 
 ## Table of Contents
 - [Features](#features)
@@ -22,6 +22,7 @@
 - Receives DIS `EntityState` PDUs from UDP input
 - Filters DIS PDUs by configured exercise ID
 - Ingests UCI v2.5 messages via OMS LA-CAL WebSocket connection
+- Publishes periodic UCI v2.5 `ServiceStatus` messages onto LA-CAL topic `mission.service-status` (`Normal` / `Degraded` with deterministic `UUIDv5` `ServiceID`)
 - Maintains live entity state with configurable stale expiry
 - Emits CZML arrays over WebSocket text frames
 - Replays current snapshot to newly connected clients
@@ -38,9 +39,10 @@
 
 ### From Source
 
-Build the application natively using cargo:
+Stage the local `sleet/` path dependencies first (or use `make build` for a debug build), then build natively using cargo:
 
 ```bash
+make ensure-sleet
 cargo build --release
 ```
 
@@ -98,7 +100,7 @@ make gate-fast   # Fast iteration loop (check-fast + test-fast)
 make gate        # Full validation gate (check + test + audit)
 make build       # Compile workspace in debug profile
 ```
-*Note: Sleet dependencies in `sleet/` are automatically resolved from your local workspace (`../../infra/sleet`) or fetched if missing.*
+*Note: Container builds fetch `SLEET_REPO` at `SLEET_REF` directly inside `Containerfile`; native host targets copy from `/build/sleet` or clone `SLEET_REPO` at `SLEET_VERSION` via `make ensure-sleet`.*
 
 ### 2. Containerized Development (`CONTAINER=1`)
 Wrap execution in a development container via Podman without installing local Rust tooling:
@@ -114,6 +116,8 @@ Build the multi-stage container images locally:
 make build-runtime-image    # Build minimal production runtime image (graupel:latest)
 make build-builder-image    # Build builder/dev images (graupel-builder:latest, graupel-dev:latest)
 make image                  # Alias to build-runtime-image
+make verify-czml-shape      # Verify live CZML output (python3 scripts/verify_czml.py)
+make verify-stale-delete    # Verify live CZML + stale delete (python3 scripts/verify_czml.py --stale-delete)
 ```
 
 ### 4. Devcontainer Integration
@@ -124,7 +128,8 @@ Open in VS Code Dev Containers or any OCI-compliant devcontainer CLI (`.devconta
 ```mermaid
 flowchart TD
     DIS[DIS Sender] -- "UDP :21100" --> G[Graupel]
-    OMS[OMS LA-CAL] -- "WebSocket (LA-CAL)" --> G
+    OMS[OMS LA-CAL] -- "UCI subscriptions (LA-CAL)" --> G
+    G -- "UCI ServiceStatus (mission.service-status)" --> OMS
     G -- "WebSocket (TCP) :21400" --> WS[WebSocket Clients]
 ```
 
@@ -151,6 +156,7 @@ service_id = "graupel"
 subscriptions = [
     { sid = "s4", message_name = "SystemStatus", topic = "mission.system-status" }
 ]
+service_status_interval_secs = 5
 
 [health]
 enabled = true
