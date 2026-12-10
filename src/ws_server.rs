@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -12,10 +13,20 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tracing::{info, warn};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tracing::{debug, info, warn};
 
 /// Default broadcast channel capacity.
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 32768;
+
+/// Timeout for completing an inbound WebSocket upgrade handshake.
+const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Maximum number of concurrent WebSocket client tasks tracked by the server.
+const MAX_WS_CLIENTS: usize = 64;
+
+/// Maximum inbound WebSocket message/frame size in bytes (server only consumes Close/Ping).
+const MAX_INBOUND_WS_BYTES: usize = 4096;
 
 /// Timeout for attempting to send a WebSocket frame.
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -82,6 +93,7 @@ impl WsServer {
     pub async fn run(self, listener: TcpListener) {
         let mut shutdown_rx = self.shutdown.subscribe();
         let mut client_tasks = JoinSet::new();
+        let active_clients = Arc::new(AtomicUsize::new(0));
 
         loop {
             if *shutdown_rx.borrow() {
@@ -112,16 +124,26 @@ impl WsServer {
                 accept_result = listener.accept() => {
                     match accept_result {
                         Ok((stream, peer_addr)) => {
+                            if client_tasks.len() >= MAX_WS_CLIENTS {
+                                debug!(
+                                    peer = %peer_addr,
+                                    max_clients = MAX_WS_CLIENTS,
+                                    "ws client connection limit reached; rejecting connection"
+                                );
+                                continue;
+                            }
                             let _ = stream.set_nodelay(true);
                             let broadcast = self.broadcast.clone();
                             let snapshot = self.snapshot.clone();
                             let shutdown = self.shutdown.clone();
+                            let active_clients = Arc::clone(&active_clients);
                             client_tasks.spawn(handle_client(
                                 stream,
                                 peer_addr,
                                 snapshot,
                                 broadcast,
                                 shutdown,
+                                active_clients,
                             ));
                         }
                         Err(e) => {
@@ -145,6 +167,28 @@ impl WsServer {
     }
 }
 
+/// RAII guard that tracks an upgraded WebSocket client session and logs
+/// `ws client connected` / `ws client disconnected` with the active count.
+struct ActiveClientGuard {
+    counter: Arc<AtomicUsize>,
+    peer_addr: SocketAddr,
+}
+
+impl ActiveClientGuard {
+    fn enter(counter: Arc<AtomicUsize>, peer_addr: SocketAddr) -> Self {
+        let active_clients = counter.fetch_add(1, Ordering::AcqRel) + 1;
+        info!(peer = %peer_addr, active_clients, "ws client connected");
+        Self { counter, peer_addr }
+    }
+}
+
+impl Drop for ActiveClientGuard {
+    fn drop(&mut self) {
+        let active_clients = self.counter.fetch_sub(1, Ordering::AcqRel) - 1;
+        info!(peer = %self.peer_addr, active_clients, "ws client disconnected");
+    }
+}
+
 /// Serve one client connection until either side closes.
 async fn handle_client(
     stream: TcpStream,
@@ -152,26 +196,50 @@ async fn handle_client(
     snapshot_tx: watch::Sender<Vec<String>>,
     broadcast_tx: broadcast::Sender<String>,
     shutdown_tx: watch::Sender<bool>,
+    active_clients: Arc<AtomicUsize>,
 ) {
-    info!(peer = %peer_addr, "ws client connected");
+    debug!(peer = %peer_addr, "ws tcp connection accepted");
 
-    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
-        Ok(ws) => ws,
-        Err(e) => {
-            warn!(peer = %peer_addr, error = %e, "ws handshake failed");
+    let mut shutdown_rx = shutdown_tx.subscribe();
+    if *shutdown_rx.borrow() {
+        return;
+    }
+
+    let ws_config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_INBOUND_WS_BYTES))
+        .max_frame_size(Some(MAX_INBOUND_WS_BYTES));
+
+    let ws_stream = tokio::select! {
+        _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
             return;
         }
+        handshake = timeout(
+            WS_HANDSHAKE_TIMEOUT,
+            tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)),
+        ) => {
+            match handshake {
+                Ok(Ok(ws)) => ws,
+                Ok(Err(e)) => {
+                    debug!(peer = %peer_addr, error = %e, "ws handshake failed");
+                    return;
+                }
+                Err(_) => {
+                    debug!(peer = %peer_addr, "ws handshake timed out");
+                    return;
+                }
+            }
+        }
     };
+
+    let _active_client = ActiveClientGuard::enter(active_clients, peer_addr);
 
     let (mut sender, receiver): (
         SplitSink<WebSocketStream<TcpStream>, Message>,
         SplitStream<WebSocketStream<TcpStream>>,
     ) = ws_stream.split();
 
-    let shutdown_rx = shutdown_tx.subscribe();
     if *shutdown_rx.borrow() {
         send_close_frame(&mut sender, peer_addr).await;
-        info!(peer = %peer_addr, "ws client disconnected");
         return;
     }
 
@@ -185,7 +253,6 @@ async fn handle_client(
     for packet in &snapshot_packets {
         if *shutdown_rx.borrow() {
             send_close_frame(&mut sender, peer_addr).await;
-            info!(peer = %peer_addr, "ws client disconnected");
             return;
         }
 
@@ -218,8 +285,6 @@ async fn handle_client(
     if closed_by_client {
         flush_close_handshake(&mut sender, peer_addr).await;
     }
-
-    info!(peer = %peer_addr, "ws client disconnected");
 }
 
 /// Drain inbound client frames so close/error/EOF is observed promptly.

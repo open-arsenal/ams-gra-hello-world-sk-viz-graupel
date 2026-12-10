@@ -12,6 +12,8 @@ pub mod exercise_filter;
 pub mod health;
 /// Track entity lifecycle state between DIS updates.
 pub mod registry;
+/// Build and periodically publish UCI `ServiceStatus` messages over LA-CAL.
+pub mod service_status;
 /// Construct CZML packets from UCI messages.
 pub mod uci_czml;
 /// Broadcast CZML packets to WebSocket clients.

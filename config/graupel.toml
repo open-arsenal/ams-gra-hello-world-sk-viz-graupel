@@ -5,7 +5,7 @@ exercise_id = 1
 multicast_iface = "127.0.0.1"
 
 [websocket]
-address = "0.0.0.0"
+address = "127.0.0.1"
 port = 21400
 
 [la-cal]
@@ -27,7 +27,7 @@ subscriptions = [
 
 [health]
 enabled = true
-address = "0.0.0.0"
+address = "127.0.0.1"
 port = 21401
 
 [registry]

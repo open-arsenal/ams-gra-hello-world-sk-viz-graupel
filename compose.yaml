@@ -15,3 +15,9 @@ services:
       RUST_LOG: ${GRAUPEL_LOG_LEVEL:-info}
       GRAUPEL_HEALTH_PORT: ${GRAUPEL_HEALTH_PORT:-21401}
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "graupel", "--health-check"]
+      interval: 2s
+      timeout: 1s
+      retries: 3
+      start_period: 30s
