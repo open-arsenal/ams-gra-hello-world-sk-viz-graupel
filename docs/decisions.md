@@ -54,7 +54,7 @@
 
 ## Constraints
 
-- DIS decoding depends on `dis-rs` 0.13.
+- DIS decoding depends on `dis-rs` 0.14.
 - Transport: UDP input (multicast or unicast), WebSocket text frame output, and configured LA-CAL OWP WebSocket client endpoint.
 - CLI requires `--config <path>` — no env-var or default-path config loading.
 

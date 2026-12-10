@@ -6,16 +6,16 @@
 # and reports PASS/FAIL.
 #
 # Usage:
-#   bash scripts/verify-container-dis.sh [SUPERCELL_IMAGE]
+#   bash scripts/verify-container-dis.sh [SUPERCELL_IMAGE] [SUPERCELL_CONFIG]
 #
 # Arguments:
-#   SUPERCELL_IMAGE  Supercell image name:tag (default: localhost/supercell:latest)
+#   SUPERCELL_IMAGE   Supercell image name:tag (default: localhost/supercell:latest)
+#   SUPERCELL_CONFIG  Optional host path to a Supercell TOML config file.
+#                     When omitted, uses /config/default.toml baked into SUPERCELL_IMAGE.
 #
 # Prerequisites:
 #   - Podman or Docker available in PATH.
 #   - A Supercell image (default: localhost/supercell:latest) must exist locally.
-#     Build it first: cd ../supercell && <runtime> build -t localhost/supercell:latest .
-#   - Supercell examples directory at ../supercell/examples (for container.toml)
 #   - Graupel config directory at ./config (for graupel.toml)
 #
 # Observability:
@@ -33,6 +33,7 @@ if [[ -z "${CONTAINER_RT}" ]]; then
 fi
 
 SUPERCELL_IMAGE="${1:-localhost/supercell:latest}"
+SUPERCELL_CONFIG="${2:-${SUPERCELL_CONFIG:-}}"
 GRAUPEL_IMAGE="${GRAUPEL_IMAGE:-localhost/graupel:latest}"
 SUPERCELL_CONTAINER="supercell-test"
 GRAUPEL_CONTAINER="graupel-test"
@@ -40,7 +41,6 @@ GRAUPEL_CONTAINER="graupel-test"
 # Resolve paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GRAUPEL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-SUPERCELL_EXAMPLES="$(realpath "${GRAUPEL_DIR}/../supercell/examples" 2>/dev/null || true)"
 
 cleanup() {
     echo "--- cleanup ---"
@@ -59,25 +59,25 @@ if ! "${CONTAINER_RT}" image inspect "${SUPERCELL_IMAGE}" >/dev/null 2>&1; then
     echo ""
     echo "ERROR: Supercell image '${SUPERCELL_IMAGE}' not found."
     echo ""
-    echo "Build it first:"
-    echo "  cd ../supercell && ${CONTAINER_RT} build -t ${SUPERCELL_IMAGE} ."
-    echo ""
-    echo "Or pass a different image tag as the first argument:"
-    echo "  bash scripts/verify-container-dis.sh localhost/supercell:latest"
+    echo "Pass an available Supercell image tag as the first argument:"
+    echo "  bash scripts/verify-container-dis.sh <supercell-image> [supercell-config.toml]"
     echo ""
     exit 1
 fi
 
-if [[ ! -d "${SUPERCELL_EXAMPLES}" ]]; then
-    echo ""
-    echo "ERROR: Supercell examples directory not found at: ${SUPERCELL_EXAMPLES}"
-    echo "Expected ../supercell/examples relative to the graupel repo root."
-    echo ""
-    exit 1
+SUPERCELL_RUN_ARGS=(--config /config/default.toml)
+SUPERCELL_MOUNT_ARGS=()
+if [[ -n "${SUPERCELL_CONFIG}" ]]; then
+    if [[ ! -f "${SUPERCELL_CONFIG}" ]]; then
+        echo "ERROR: Supercell config file not found at: ${SUPERCELL_CONFIG}" >&2
+        exit 1
+    fi
+    SUPERCELL_MOUNT_ARGS=(-v "${SUPERCELL_CONFIG}:/config/supercell.toml:ro")
+    SUPERCELL_RUN_ARGS=(--config /config/supercell.toml)
 fi
 
 echo "    Supercell image : ${SUPERCELL_IMAGE}"
-echo "    Supercell config: ${SUPERCELL_EXAMPLES}/container.toml"
+echo "    Supercell config: ${SUPERCELL_CONFIG:-/config/default.toml (baked-in)}"
 echo "    Graupel config  : ${GRAUPEL_DIR}/config/graupel.toml"
 
 # ── Step 2: Build Graupel image ───────────────────────────────────────────────
@@ -88,13 +88,13 @@ echo "    Build succeeded."
 
 # ── Step 3: Start Supercell ───────────────────────────────────────────────────
 echo ""
-echo "==> Starting Supercell (${SUPERCELL_IMAGE}) with container.toml..."
+echo "==> Starting Supercell (${SUPERCELL_IMAGE})..."
 "${CONTAINER_RT}" run -d --rm \
     --name "${SUPERCELL_CONTAINER}" \
     --network host \
-    -v "${SUPERCELL_EXAMPLES}:/config:ro" \
+    "${SUPERCELL_MOUNT_ARGS[@]}" \
     "${SUPERCELL_IMAGE}" \
-    --config /config/container.toml
+    "${SUPERCELL_RUN_ARGS[@]}"
 
 echo "    Supercell container started. Waiting 2s for it to begin publishing..."
 sleep 2

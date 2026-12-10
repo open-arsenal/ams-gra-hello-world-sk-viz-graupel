@@ -73,7 +73,7 @@ fn bundled_datagram_with_mixed_exercise_ids_only_admits_matching_entity() {
         if exercise_matches(configured, pdu.header.exercise_id)
             && let PduBody::EntityState(es) = &pdu.body
         {
-            let _ = registry.update(es, pdu.header.time_stamp, now);
+            let _ = registry.update(es, pdu.header.timestamp.to_u32(), now);
         }
     }
 

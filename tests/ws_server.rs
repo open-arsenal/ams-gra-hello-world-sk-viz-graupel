@@ -317,6 +317,9 @@ async fn test_shutdown_sends_close_and_drops_receiver() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
+    let _stalled_handshake = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect raw tcp without completing ws handshake");
     let mut client = connect_ws(addr).await;
 
     wait_for_receiver_count(&tx, 1, Duration::from_secs(1)).await;

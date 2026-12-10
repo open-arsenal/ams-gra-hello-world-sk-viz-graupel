@@ -1,27 +1,25 @@
 variables:
-  SLEET_VERSION: "v2026.10.02"
+  SLEET_VERSION: "v2026.11.01"
 
 include:
-  - component: $CI_SERVER_FQDN/$HELLO_WORLD_SK_NAMESPACE/ci-components/hwsk-service@v1.3.1
+  - component: $CI_SERVER_FQDN/$HELLO_WORLD_SK_NAMESPACE/ci-components/hwsk-service@v2.0.1
     inputs:
       project_name: "graupel"
       publish_artifacts:
         - "/build/target/release/graupel"
 
-# ── Overrides for Sleet Dependency Cloning ───────────────────────────────────
+# ── Overrides for Sleet Dependency Resolution ─────────────────────────────────
 
 .build-builder-base:
   before_script:
+    - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - |
-      if [ ! -d "sleet" ]; then
-        git clone --depth 1 --branch "${SLEET_VERSION}" "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${HELLO_WORLD_SK_NAMESPACE}/infra/sleet.git" sleet
-      fi
+    - export BUILDER_EXTRA_BUILD_ARGS="--build-arg SLEET_REF=$(hwsk-resolve-ref --dep-version "${SLEET_VERSION}" --mode git)"
 
-.build-runtime-base:
-  before_script:
-    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - |
-      if [ ! -d "sleet" ]; then
-        git clone --depth 1 --branch "${SLEET_VERSION}" "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${HELLO_WORLD_SK_NAMESPACE}/infra/sleet.git" sleet
-      fi
+build-builder-amd64:
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_LARGE
+
+build-builder-arm64:
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_LARGE

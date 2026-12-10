@@ -11,17 +11,18 @@ Install the following tools for container and version-control operations:
 
 For default native host execution (`CONTAINER=0`), also install:
 
-- Rust toolchain matching [`rust-toolchain.toml`](rust-toolchain.toml) (`rustfmt` and `clippy`)
+- Rust toolchain matching [`rust-toolchain.toml`](rust-toolchain.toml) (with `rustfmt` and `clippy`)
+- Python 3 (used by `make check-fast` and `scripts/verify_czml.py`, with `websockets` installed for end-to-end Cesium Language (CZML) verification)
 - `cargo-audit` and `cargo-deny` (used by `make audit`)
 - `cargo-about` (used by `make licenses` to generate `THIRD_PARTY_LICENSES.html`)
 
-For containerized execution (`CONTAINER=1`) and continuous integration, `make build-builder-image` builds `graupel-dev:latest` from [`Containerfile`](Containerfile). That image includes the pinned Rust toolchain from [`rust-toolchain.toml`](rust-toolchain.toml) (`rustfmt` and `clippy`), `cargo-audit`, `cargo-deny`, and `cargo-about`.
+For containerized execution (`CONTAINER=1`) and continuous integration, `make build-builder-image` builds `graupel-dev:latest` from [`Containerfile`](Containerfile). That image includes the pinned AlmaLinux base image, the Rust toolchain from [`rust-toolchain.toml`](rust-toolchain.toml) (`rustfmt` and `clippy`), `cargo-audit`, `cargo-deny`, and `cargo-about`.
 
 ## Building and testing locally
 
 Graupel uses the Unified Makefile Contract (`CONTAINER ?= 0`). By default, Make targets run directly on the host. If you set `CONTAINER=1`, Make runs commands inside the `graupel-dev:latest` Podman container with the repository mounted at `/workspace`.
 
-Target prerequisites resolve the Sleet workspace dependency automatically. If `sleet/sleet-client` or `sleet/tests` is absent, `ensure-sleet` copies `sleet` crates and test fixtures from `../../infra/sleet` (or `/build/sleet`), or clones `SLEET_REPO` at `SLEET_VERSION` into `sleet/`.
+Target prerequisites resolve the Sleet workspace dependency automatically. If `sleet/sleet-client` or `sleet/tests` is absent, `ensure-sleet` copies `sleet` crates and test fixtures from `/build/sleet` (inside the builder container) or clones `SLEET_REPO` at `SLEET_VERSION` into `sleet/`. Container builds (`podman build -f Containerfile .`) fetch `SLEET_REPO` at `SLEET_REF` directly inside `Containerfile`.
 
 ```bash
 # Run the full verification gate (check, test, and audit) before opening a Merge Request (MR)
@@ -66,7 +67,7 @@ make clean
 | `make gate` | Runs `check`, `test`, and `audit`. Run this target before opening an MR. |
 | `make gate-fast` | Runs `check-fast` and `test-fast` for fast local feedback. |
 | `make build` | Runs `ensure-sleet` and compiles the workspace (`cargo build --locked --workspace`). |
-| `make check-fast` | Runs `ensure-sleet`, `cargo fmt --all -- --check`, and `cargo clippy --locked --workspace --all-targets -- -D warnings`. |
+| `make check-fast` | Runs `ensure-sleet`, `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `python3 -m py_compile scripts/verify_czml.py`. |
 | `make check` | Runs `check-fast` and `cargo doc --locked --workspace --no-deps --document-private-items`. |
 | `make test-fast` | Runs `ensure-sleet` and executes library and binary unit tests (`cargo test --locked --workspace --lib --bins`). |
 | `make test` | Runs `ensure-sleet`, compiles the workspace, and executes all unit, binary, integration, and documentation tests (`cargo test --locked --workspace`). |
@@ -74,7 +75,9 @@ make clean
 | `make audit` | Verifies that `LICENSE` (or `LICENSE.md`), `INTENT.md`, and `CONTRIBUTING.md` exist at the repository root, then runs `cargo audit` and `cargo deny check --config .cargo/deny.toml` when installed or when `CONTAINER=1`. |
 | `make licenses` | Generates `THIRD_PARTY_LICENSES.html` (`cargo about generate --config .cargo/about.toml .cargo/about.hbs > THIRD_PARTY_LICENSES.html`) when `cargo-about` is installed or when `CONTAINER=1`. |
 | `make doc` | Runs `ensure-sleet`, builds workspace rustdoc, and copies the generated HTML to `docs/html`. |
-| `make clean` | Removes `target`, `dist`, `build`, `.cache`, `tmp`, `docs/html`, `THIRD_PARTY_LICENSES.html`, and `sbom-*.cdx.json`. |
+| `make clean` | Removes `target`, `dist`, `build`, `.cache`, `tmp`, `docs/html`, `scripts/__pycache__`, `THIRD_PARTY_LICENSES.html`, and `sbom-*.cdx.json`. |
+| `make verify-czml-shape` | Runs `python3 scripts/verify_czml.py` to verify live CZML packet shape against running `localhost/supercell:latest` and `localhost/graupel:latest` containers. |
+| `make verify-stale-delete` | Runs `python3 scripts/verify_czml.py --stale-delete` to verify live CZML packet shape and stale-entity delete packet emission after stopping Supercell. |
 
 ### Containerized execution and image builds
 
@@ -91,6 +94,11 @@ make gate CONTAINER=1
 # Build the production runtime container image (graupel:latest)
 make build-runtime-image
 make image
+
+# Run end-to-end container CZML shape and stale-delete verification
+# (requires localhost/supercell:latest, localhost/graupel:latest, and ../supercell/examples)
+make verify-czml-shape      # python3 scripts/verify_czml.py
+make verify-stale-delete    # python3 scripts/verify_czml.py --stale-delete
 ```
 
 ### Running the service locally

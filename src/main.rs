@@ -25,6 +25,9 @@ use graupel::dis_receiver::DisReceiver;
 use graupel::exercise_filter::{configured_exercise_id_u8, exercise_matches};
 use graupel::health::{HealthState, router as health_router};
 use graupel::registry::{EntityRegistry, RegistryEvent};
+use graupel::service_status::{
+    ServiceStatusIdentity, ServiceStatusPublisherConfig, run_service_status_publisher,
+};
 use graupel::ws_server::WsServer;
 use uuid::Uuid;
 
@@ -243,18 +246,15 @@ fn describe_metrics() {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("graupel=info"));
+/// Build the multi-thread Tokio runtime for the bridge service.
+fn service_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting service runtime")
+}
 
-    // Two-phase initialization: bootstrap a basic text subscriber for CLI parsing/config loading errors
-    let bootstrap_guard = tracing::subscriber::set_default(
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(tracing_subscriber::fmt::layer().with_target(true)),
-    );
-
+fn main() -> anyhow::Result<()> {
     let cli_action = match parse_cli_args() {
         Ok(action) => action,
         Err(e) => {
@@ -266,16 +266,24 @@ async fn main() -> anyhow::Result<()> {
     match cli_action {
         CliAction::Help => {
             println!("{}", usage_text());
-            return Ok(());
+            Ok(())
         }
         CliAction::HealthCheck(port) => match graupel::health::run_health_check(port) {
-            Ok(()) => return Ok(()),
+            Ok(()) => Ok(()),
             Err(e) => {
                 eprintln!("health check failed: {e}");
                 std::process::exit(1);
             }
         },
-        CliAction::Run(config_path) => {
+        CliAction::Run(config_path) => service_runtime()?.block_on(async {
+            // Bootstrap a temporary text subscriber until log_format is loaded from config.
+            let env_filter = EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("graupel=info"));
+            let bootstrap_guard = tracing::subscriber::set_default(
+                tracing_subscriber::registry()
+                    .with(env_filter)
+                    .with(tracing_subscriber::fmt::layer().with_target(true)),
+            );
             let config = GraupelConfig::from_file(&config_path)
                 .with_context(|| format!("loading config from {}", config_path.display()))?;
 
@@ -307,16 +315,25 @@ async fn main() -> anyhow::Result<()> {
                     .init();
             }
 
+            let resolved_ws_address = config
+                .websocket
+                .resolve_address(std::env::var("GRAUPEL_WS_ADDRESS").ok())
+                .context("resolving WebSocket listener address")?;
+            let resolved_health_address = config
+                .health
+                .resolve_address(std::env::var("GRAUPEL_HEALTH_ADDRESS").ok())
+                .context("resolving health listener address")?;
+
             tracing::info!(
                 log_format = %config.log_format,
                 multicast_addr = %config.dis.multicast_addr,
                 port = config.dis.port,
                 exercise_id = config.dis.exercise_id,
-                ws_address = %config.websocket.address,
+                ws_address = %resolved_ws_address,
                 ws_port = config.websocket.port,
                 reap_timeout_secs = config.registry.reap_timeout_secs,
                 health_enabled = config.health.enabled,
-                health_address = %config.health.address,
+                health_address = %resolved_health_address,
                 health_port = config.health.port,
                 "config loaded"
             );
@@ -324,11 +341,22 @@ async fn main() -> anyhow::Result<()> {
             let configured_exercise_id = configured_exercise_id_u8(config.dis.exercise_id)
                 .context("converting configured exercise ID to DIS header width")?;
 
-            // Resolve UUIDv5 configuration logic
-            let env_namespace = std::env::var("GRAUPEL_NAMESPACE_UUID").ok();
-            let env_mission = std::env::var("GRAUPEL_MISSION_NAME").ok();
+            let started_at = Instant::now();
 
-            let (_namespace_uuid, system_uuid, subsystem_uuid, mission_uuid) =
+            // Resolve UUIDv5 configuration logic
+            let env_namespace = std::env::var("GRAUPEL_NAMESPACE_UUID")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let env_mission = std::env::var("GRAUPEL_MISSION_NAME")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let mission_name = env_mission
+                .clone()
+                .or_else(|| config.identity.mission_name.clone());
+
+            let (namespace_uuid, system_uuid, subsystem_uuid, mission_uuid) =
                 config.identity.resolve_uuids(env_namespace, env_mission)?;
 
             tracing::info!(
@@ -342,13 +370,14 @@ async fn main() -> anyhow::Result<()> {
 
             let running = Arc::new(AtomicBool::new(true));
             let ready = Arc::new(AtomicBool::new(false));
+            let uci_subscriber_healthy = Arc::new(AtomicBool::new(false));
 
             let (health_shutdown_tx, health_handle) = if config.health.enabled {
                 let health_port = config
                     .health
                     .resolve_port(std::env::var("GRAUPEL_HEALTH_PORT").ok())
                     .context("resolving health listener port")?;
-                let health_addr = format!("{}:{}", config.health.address, health_port);
+                let health_addr = format!("{resolved_health_address}:{health_port}");
                 let health_socket_addr = tokio::net::lookup_host(&health_addr)
                     .await
                     .with_context(|| format!("resolving health listener address {health_addr}"))?
@@ -388,7 +417,7 @@ async fn main() -> anyhow::Result<()> {
             let snapshot_tx = ws_server.snapshot_tx();
             let ws_shutdown = ws_server.shutdown_handle();
 
-            let ws_addr = format!("{}:{}", config.websocket.address, config.websocket.port);
+            let ws_addr = format!("{resolved_ws_address}:{}", config.websocket.port);
             let ws_socket_addr = tokio::net::lookup_host(&ws_addr)
                 .await
                 .with_context(|| format!("resolving WebSocket listener address {ws_addr}"))?
@@ -416,6 +445,7 @@ async fn main() -> anyhow::Result<()> {
             let la_cal_service_id = config.la_cal.service_id.clone();
             let la_cal_subscriptions = config.la_cal.subscriptions.clone();
             let running_uci = Arc::clone(&running);
+            let subscriber_healthy_uci = Arc::clone(&uci_subscriber_healthy);
             let shared_snapshot = Arc::new(std::sync::Mutex::new(SnapshotStore::new()));
             let uci_shared_snapshot = Arc::clone(&shared_snapshot);
             let active_mission_uuid = mission_uuid;
@@ -474,20 +504,33 @@ async fn main() -> anyhow::Result<()> {
                     {
                         Ok(c) => c,
                         Err(e) => {
+                            subscriber_healthy_uci.store(false, Ordering::Relaxed);
                             tracing::error!(error = %e, "failed to connect to LA-CAL");
                             tokio::time::sleep(Duration::from_secs(5)).await;
                             continue;
                         }
                     };
 
+                    let mut all_subscribed = true;
                     for sub in &la_cal_subscriptions {
                         if let Err(e) = client
                             .subscribe(&sub.sid, &sub.message_name, &sub.topic, None)
                             .await
                         {
+                            all_subscribed = false;
                             tracing::error!(error = %e, message_name = %sub.message_name, "failed to subscribe");
                         }
                     }
+                    if !all_subscribed {
+                        tracing::warn!(
+                            ws_url = %la_cal_ws_url,
+                            "incomplete LA-CAL subscriptions; reconnecting"
+                        );
+                        subscriber_healthy_uci.store(false, Ordering::Relaxed);
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                    subscriber_healthy_uci.store(true, Ordering::Relaxed);
 
                     while running_uci.load(Ordering::Relaxed) {
                         match tokio::time::timeout(Duration::from_secs(1), client.recv()).await {
@@ -531,6 +574,7 @@ async fn main() -> anyhow::Result<()> {
                                 }
                             }
                             Ok(Err(e)) => {
+                                subscriber_healthy_uci.store(false, Ordering::Relaxed);
                                 tracing::warn!(error = %e, "LA-CAL client receive error");
                                 tokio::time::sleep(Duration::from_secs(5)).await;
                                 break;
@@ -540,7 +584,9 @@ async fn main() -> anyhow::Result<()> {
                             }
                         }
                     }
+                    subscriber_healthy_uci.store(false, Ordering::Relaxed);
                 }
+                subscriber_healthy_uci.store(false, Ordering::Relaxed);
                 tracing::info!("LA-CAL receive loop exited");
             });
 
@@ -567,6 +613,26 @@ async fn main() -> anyhow::Result<()> {
 
             ready.store(true, Ordering::Relaxed);
 
+            let (service_status_shutdown_tx, service_status_shutdown_rx) = watch::channel(false);
+            let service_status_config = ServiceStatusPublisherConfig {
+                ws_url: config.la_cal.ws_url.clone(),
+                identity: ServiceStatusIdentity {
+                    namespace_uuid,
+                    system_uuid,
+                    mission_uuid,
+                    mission_name,
+                    service_id: config.la_cal.service_id.clone(),
+                },
+                publish_interval: Duration::from_secs(config.la_cal.service_status_interval_secs),
+                started_at,
+                ready: Arc::clone(&ready),
+                subscriber_healthy: Arc::clone(&uci_subscriber_healthy),
+            };
+            let service_status_handle = tokio::spawn(run_service_status_publisher(
+                service_status_config,
+                service_status_shutdown_rx,
+            ));
+
             let shutdown_reason = {
                 let mut sigterm =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -579,6 +645,7 @@ async fn main() -> anyhow::Result<()> {
 
             tracing::info!(signal = shutdown_reason, "shutdown signal received");
             ready.store(false, Ordering::Relaxed);
+            let _ = service_status_shutdown_tx.send(true);
             ws_shutdown.trigger();
             if let Some(tx) = health_shutdown_tx {
                 let _ = tx.send(true);
@@ -586,6 +653,9 @@ async fn main() -> anyhow::Result<()> {
             running.store(false, Ordering::Relaxed);
             recv_handle.await.context("DIS receive task panicked")?;
             uci_handle.await.context("UCI receive task panicked")?;
+            service_status_handle
+                .await
+                .context("ServiceStatus publisher task panicked")?;
             dis_update_handle
                 .await
                 .context("DIS update task panicked")?;
@@ -598,7 +668,7 @@ async fn main() -> anyhow::Result<()> {
             }
             tracing::info!("graupel shutdown complete");
             Ok(())
-        }
+        }),
     }
 }
 
@@ -633,7 +703,8 @@ fn process_receive_result(
                     );
 
                     // No conversion — pass raw PDU to registry.
-                    if let Some(event) = registry.update(es, pdu.header.time_stamp, Instant::now())
+                    if let Some(event) =
+                        registry.update(es, pdu.header.timestamp.to_u32(), Instant::now())
                     {
                         match &event {
                             RegistryEvent::Added(key) => {

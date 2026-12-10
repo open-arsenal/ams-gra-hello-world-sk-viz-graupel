@@ -1,12 +1,14 @@
 # Build artifacts — often gigabytes, must never enter build context
 target/
+sleet/
+THIRD_PARTY_LICENSES.html
+sbom-*.cdx.json
 
 # Version control and project management metadata
 .git/
 
-# Documentation (except README.md which is useful in the image)
+# Documentation (except README.md and CONTRIBUTING.md which are useful in the image)
 CHANGELOG.md
-CONTRIBUTING.md
 docs/
 
 # Editor and IDE files

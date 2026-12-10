@@ -5,6 +5,7 @@ This document defines the implemented data contract for Graupel.
 Graupel is a transparent bridge for simulation data:
 - DIS `EntityState` PDUs in (UDP)
 - UCI v2.5 messages into CZML via the UCI translation adapter
+- Periodic UCI v2.5 `ServiceStatus` messages out onto LA-CAL topic `mission.service-status`
 - CZML JSON packets out (WebSocket text frames)
 - Source payloads are forwarded with minimal interpretation
 
@@ -14,12 +15,13 @@ Graupel is a transparent bridge for simulation data:
 
 ### 1.1 Identity Resolution
 
-Graupel identifies itself on the local network (such as when subscribing to LA-CAL or initializing runtime state) via `SystemID` and `SubsystemID`.
+Graupel identifies itself on the local network (such as when connecting to LA-CAL, publishing `ServiceStatus`, or initializing runtime state) via `SystemID`, `SubsystemID`, and `ServiceID`.
 
 These identifiers are generated at startup. Graupel explicitly supports on-the-fly `UUIDv5` generation using a namespace realm and a deterministic component name:
 - **Realm UUID**: Resolved in order of precedence: `GRAUPEL_NAMESPACE_UUID` environment variable → `identity.namespace_uuid` in the config file → Hardcoded fallback `507e1ce1-1111-4444-8888-507e1ce11111`.
 - **SystemID**: `UUIDv5(Realm, identity.system_name)` (where `identity.system_name` defaults to `"supercell"`).
 - **SubsystemID**: `UUIDv5(Realm, identity.subsystem_name)` (where `identity.subsystem_name` defaults to `"supercell.subsystem.graupel"`).
+- **ServiceID**: `UUIDv5(Realm, la-cal.service_id)` (deterministic `ServiceID` advertised in published `ServiceStatus` messages).
 - **MissionID** (Filtering): If a `GRAUPEL_MISSION_NAME` environment variable (or `identity.mission_name` in config) is set, Graupel derives the active `MissionID` as `UUIDv5(Realm, mission_name)`.
 
 Legacy/testing environments can override these dynamic IDs explicitly using `identity.system_uuid` and `identity.subsystem_uuid` in the configuration.
@@ -283,6 +285,14 @@ For UCI message types with `ObjectState`, `ObjectState: REMOVED` emits a delete 
 
 UCI-derived packets do not use DIS stale-timeout behavior. Without an explicit source lifecycle signal, Graupel does not infer that a UCI object should be deleted.
 
+### 5.5 Outbound UCI `ServiceStatus` publication (LA-CAL)
+
+In addition to subscribing to configured LA-CAL topics, Graupel runs a sibling verbose LA-CAL publisher connection that periodically publishes UCI v2.5 `ServiceStatus` messages onto `mission.service-status` every `la-cal.service_status_interval_secs` seconds (default `5`, must be `> 0`):
+
+- **Identity**: `MessageHeader.SystemID` uses the resolved `SystemID`; `MessageHeader.ServiceID` and `MessageData.ServiceID` use the deterministic `UUIDv5(Realm, la-cal.service_id)` with `DescriptiveLabel` set to `la-cal.service_id`; `MessageHeader.MissionID` is included when a mission name is configured and omitted otherwise.
+- **State**: `MessageData.ServiceState` reports `Normal` (`NORMAL`) when Graupel is ready and the LA-CAL subscriber is connected with all configured subscriptions active, and `Degraded` (`DEGRADED`) otherwise.
+- **Uptime**: `MessageData.TimeUp` reports elapsed process uptime as an ISO-8601 duration (`PT<seconds>S`).
+
 ---
 
 ## 6. Health and Readiness HTTP Endpoints
@@ -290,7 +300,7 @@ UCI-derived packets do not use DIS stale-timeout behavior. Without an explicit s
 ### 6.1 Transport
 
 - Protocol: HTTP over TCP
-- Bind: `health.address`:`GRAUPEL_HEALTH_PORT` (address defaults to `0.0.0.0`; port must be explicitly configured via `GRAUPEL_HEALTH_PORT` env var or `health.port`)
+- Bind: `health.address`:`GRAUPEL_HEALTH_PORT` (address defaults to `127.0.0.1` in code / `0.0.0.0` in `Containerfile` via `GRAUPEL_HEALTH_ADDRESS`; port must be explicitly configured via `GRAUPEL_HEALTH_PORT` env var or `health.port`)
 
 ### 6.2 Endpoints
 
@@ -346,6 +356,7 @@ service_id = "graupel"
 subscriptions = [
     { sid = "s4", message_name = "SystemStatus", topic = "mission.system-status" }
 ]
+service_status_interval_secs = 5
 
 [health]
 enabled = true
@@ -360,6 +371,7 @@ Notes:
 - `exercise_id` is required configuration and is enforced against each received DIS PDU header.
 - `la-cal.ws_url` is required and must parse as a `ws://` WebSocket URL accepted by the LA-CAL client stack.
 - `la-cal.service_id` is required and must match the OWP identifier grammar used during LA-CAL INIT negotiation.
+- `la-cal.service_status_interval_secs` defaults to `5` and must be `> 0`.
 - PDUs with non-matching header exercise IDs are dropped and do not affect registry or WebSocket output.
 
 ---
